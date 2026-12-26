@@ -35,6 +35,10 @@ for each call. This note is what it does not say.
   left out, and cannot be measured. A pose with
   `leave_out` is not drawn at all in a frame whose own buffer is nearly full;
   3D Monsters sets it, because its frames always went so.
+- **Who draws the polygons.** At Internal 2x and up the GPU does
+  (`notes/gpu-models.md`): the drivers leave them out, a marker goes into the
+  scratch table for them, and all that the service counts and measures is what it
+  was.
 - **A drawing poses the parts.** `Model_SeekSlotAnimation` and
   `Model_UpdateSlotAnimation` only set the parts' sequences; `Model_DrawSlot`
   interpolates them as it draws (libhmd's interpolation is a primitive) and
