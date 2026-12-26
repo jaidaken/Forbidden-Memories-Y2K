@@ -129,6 +129,16 @@ static void unload_pack(void) {}
  * after a first stage of zeros, and its model data goes to its slot's arena
  * (at MODEL_ARENA_BASE, the test's own). A file that is not whole sectors,
  * or has more model data than an arena takes, is refused. */
+static int big_seen;
+static int not_paged(const unsigned char *data, size_t bytes, size_t room, int pages, char *why, size_t why_size)
+{
+    const size_t sectors = bytes / 2048;
+    assert(room == 0x180000 && sectors == (pages ? 96 : 136) && (pages == 2 || !pages));
+    assert(data[bytes - 1] == (unsigned char)sectors && data[bytes + 180 * 2048 - 1] == (unsigned char)(sectors + 180));
+    snprintf(why, why_size, "it has pages");
+    big_seen++;
+    return !pages;
+}
 static int bigger_models_case(void)
 {
     enum { DATA = 136, TAIL = 180, PAGE = 16 };
@@ -206,6 +216,9 @@ static int bigger_models_case(void)
     Mods_ModelForget(1);
     windows = Mods_ModelWindows(&size);
     assert(windows[1] == -1 && Memories_DiscReadSectors(window + 96, 1, got) == 1 && got[0] == 0);
+    /* Looked over whole, and only what is good is given to the battle. */
+    Mods_SetModelCheck(not_paged);
+    assert(Mods_ModelWindow(0, 1) == -1 && !Mods_ModelPending(0) && Mods_ModelWindow(1, 0) == window && Mods_ModelPending(1) && big_seen == 2);
     Mods_Shutdown();
     return 0;
 }
@@ -214,6 +227,14 @@ static int bigger_models_case(void)
  * slots' windows past the disc and the files it relocates, which the drive
  * reads; a file larger than a record is refused, and one changed since
  * startup is not read. */
+static int looked_over;
+static int not_three(const unsigned char *data, size_t bytes, size_t room, int pages, char *why, size_t why_size)
+{
+    looked_over++;
+    assert(bytes == 96 * 2048 && room >= bytes && !pages && data[bytes + 180 * 2048 - 1] == (*data == 0x11 ? 0x11 : 0)); /* the whole record */
+    snprintf(why, why_size, "it is a three");
+    return *data != '3';
+}
 static int models_case(void)
 {
     static unsigned char one[RECORD], two[RECORD / 2], big[RECORD + 1], whole[2 * RECORD + 2048], got[2048];
@@ -224,7 +245,9 @@ static int models_case(void)
     memset(one, 0x11, sizeof(one));
     for (size_t i = 0; i < sizeof(two); i++) two[i] = (unsigned char)(i / 2048 + 1);
     manifest("m-models", "{\"enabled\":true,\"models\":[{\"name\":\"one\",\"file\":\"one.bin\"},"
-                         "{\"name\":\"two\",\"file\":\"two.bin\",\"base\":\"Mystical Elf\"}]}");
+                         "{\"name\":\"two\",\"file\":\"two.bin\",\"base\":\"Mystical Elf\"},"
+                         "{\"name\":\"broken\",\"file\":\"broken.bin\"}]}");
+    write_file("mods/m-models/broken.bin", (const unsigned char *)"3", 1);
     write_file("mods/m-models/one.bin", one, sizeof(one));
     write_file("mods/m-models/two.bin", two, sizeof(two));
     manifest("n-big", "{\"enabled\":true,\"models\":[{\"name\":\"big\",\"file\":\"big.bin\"}]}");
@@ -241,10 +264,10 @@ static int models_case(void)
     Settings_Load(); Mods_Load();
     assert(Mods_Active(find("m-models")) && Mods_RequiresRestart(find("m-models")));
     assert(!Mods_Active(find("n-big")) && strstr(Mods_Status(find("n-big")), "model record"));
-    assert(Mods_ModelCount() == 2);
+    assert(Mods_ModelCount() == 3);
     assert(!Mods_Model(0, &name, NULL, &mod) && !strcmp(name, "one") && mod == find("m-models"));
     assert(!Mods_Model(1, &name, NULL, NULL) && !strcmp(name, "two"));
-    assert(Mods_Model(2, NULL, NULL, NULL) == -1);
+    assert(Mods_Model(3, NULL, NULL, NULL) == -1);
     /* A model's "base" stops being the manifest's as the cards are built. */
     {
         const struct JsonValue *base = (const struct JsonValue *)name;
@@ -257,7 +280,12 @@ static int models_case(void)
         assert(Mods_ModelBaseCard(0, &card) && card == 77);
     }
     assert(Mods_ModelSector(0) == 0x1000000 && Mods_ModelSector(1) == 0x1000000 + 0x114);
-    assert(Mods_ModelSector(2) == -1 && Mods_ModelSector(-1) == -1);
+    assert(Mods_ModelSector(3) == -1 && Mods_ModelSector(-1) == -1);
+    /* The third is taken as it is until something looks the models over: then it has no sector nor window, and the others do. */
+    assert(Mods_ModelSector(2) == 0x1000000 + 2 * 0x114 && !strstr(Mods_Status(mod), "broken"));
+    Mods_SetModelCheck(not_three);
+    assert(Mods_ModelSector(2) == -1 && Mods_ModelSector(1) > 0 && looked_over == 2);
+    assert(Mods_ModelSector(2) == -1 && Mods_ModelWindow(0, 2) == -1 && looked_over == 2); /* each once */
     /* o-whole's MODEL.MRG, past the disc's 600 sectors, and each slot's
        window after it and its guard sector. */
     assert(!Memories_DiscFileInfo("\\DATA\\MODEL.MRG;1", &lba, &bytes) && lba == 600 && bytes == sizeof(whole));
@@ -268,10 +296,13 @@ static int models_case(void)
     assert(Memories_DiscReadSectors(window + 0x113, 1, got) == 1 && got[0] == 0);          /* past its file */
     assert(Memories_DiscReadSectors(window + 0x114 + 7, 1, got) == 1 && got[0] == 0x11);   /* one */
     assert(Mods_ModelWindow(0, 0) == window && Memories_DiscReadSectors(window + 5, 1, got) == 1 && got[0] == 0x11);
-    assert(Mods_ModelWindow(0, 2) == -1 && Mods_ModelWindow(2, 0) == -1);
+    assert(Mods_ModelWindow(0, 3) == -1 && Mods_ModelWindow(2, 0) == -1);
     /* What save states carry, and reading it back after a load. */
     windows = Mods_ModelWindows(&bytes);
     assert(bytes == 2 * sizeof(int) && windows[0] == -1 && windows[1] == 0);
+    windows[0] = 2; /* a state in which it was loading, from before its file was this one */
+    Mods_ModelRebind();
+    assert(windows[0] == -1);
     windows[0] = 1;
     Mods_ModelRebind();
     assert(Memories_DiscReadSectors(window + 5, 1, got) == 1 && got[0] == 6);

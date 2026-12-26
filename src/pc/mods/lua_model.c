@@ -11,6 +11,7 @@
 #define PICTURE_H 224
 #define RECORD_SECTORS 276
 #define SECTOR 2048
+#define FILE_NAME 64
 #define PLACE_MOST 1000000 /* a coordinate, either way */
 /* What the calls count as against the script's instructions, which do not see the time they take. */
 #define COST_LOAD 5000
@@ -22,6 +23,7 @@ typedef struct {
     /* A row played once: the service goes on with it as one that repeats once a state is loaded, so its end is seen to here
      * then (`resumed`). `begun`: it was in that row in some frame. */
     int once, percent, begun, resumed;
+    char file[FILE_NAME]; /* the mod's own it came from, "" for a card's or one of "models" */
 } Model;
 
 typedef struct {
@@ -34,6 +36,7 @@ typedef struct {
     int32_t number;
     ModelSaved saved;
     int32_t feet[3], measured, once, percent, begun;
+    char file[FILE_NAME];
 } Kept;
 #define KEPT_MARK "YFMM"
 
@@ -315,7 +318,7 @@ static int refused(lua_State *L, const char *why)
     return 2;
 }
 
-/* yfm.model.load(card or a "models" name[, "attack" or "defense"]): a model, or nil and why. */
+/* yfm.model.load(card, a "models" name or a file of the mod's[, "attack" or "defense"]): a model, or nil and why. */
 static int model_load(lua_State *L)
 {
     static const char *const stances[] = {"attack", "defense", NULL};
@@ -326,9 +329,18 @@ static int model_load(lua_State *L)
     int model, handle, i = 0;
     while (i < MODELS && s->models[i].handle) i++;
     if (i == MODELS) return refused(L, "a script has 12 models at once");
-    if (!(model = service->find(card, name))) return refused(L, name ? "no mod's \"models\" has that name" : "that card has no model");
     MemoriesLua_ChargeBytes(L, COST_LOAD * 16);
     memset(&s->models[i], 0, sizeof(s->models[i]));
+    if (!(model = service->find(card, name))) {
+        const MemoriesLuaHost *host = MemoriesLua_Host(s->lua);
+        char why[256] = "there are no files here";
+        int place;
+        if (!name) return refused(L, "that card has no model");
+        if (strlen(name) >= FILE_NAME) return refused(L, "no mod's \"models\" has that name, and a file's name has up to 63 letters here");
+        if ((place = host->model_file ? host->model_file(host->context, name, why, sizeof(why)) : -1) < 0) return refused(L, why);
+        memcpy(s->models[i].file, name, strlen(name) + 1);
+        model = service->of_file(place);
+    }
     inside++;
     handle = s->models[i].handle = service->load(s->owner, model, stance);
     leave_service();
@@ -702,6 +714,10 @@ static int model_effect(lua_State *L)
     const MemoriesLuaModels *service = ready(L);
     Model *m = model_at(L, 1);
     const int owner = script_of(lua_of(L))->owner;
+    if (m->file[0]) { /* the attack's code in a file is the PlayStation's, and nothing can look that over */
+        lua_pushboolean(L, 0);
+        return 1;
+    }
     if (lua_isnoneornil(L, 3)) {
         lua_pushboolean(L, service->effect(owner, m->handle, model_at(L, 2)->handle, 0, 0));
     } else {
@@ -742,7 +758,7 @@ static int model_effect_end(lua_State *L)
 
 /* --- save states ---------------------------------------------------------- */
 
-_Static_assert(sizeof(Kept) == 17 * 4, "a kept model has padding");
+_Static_assert(sizeof(Kept) == 17 * 4 + FILE_NAME, "a kept model has padding");
 
 static int keep(const Script *s, Kept *out)
 {
@@ -756,6 +772,7 @@ static int keep(const Script *s, Kept *out)
         if (!service->save(s->owner, m->handle, &to->saved)) continue;
         to->number = i + 1;
         for (int k = 0; k < 3; k++) to->feet[k] = m->feet[k];
+        memcpy(to->file, m->file, sizeof(to->file));
         to->measured = m->measured, to->once = m->once, to->percent = m->percent, to->begun = m->begun;
         count++;
     }
@@ -786,9 +803,17 @@ static int bring_back(Script *s, const MemoriesLuaModels *service, const Kept *f
 {
     Model *m;
     ModelSaved saved = from->saved;
-    if (from->number < 1 || from->number > MODELS || (m = &s->models[from->number - 1])->handle) return 1;
+    if (from->number < 1 || from->number > MODELS || (m = &s->models[from->number - 1])->handle || !memchr(from->file, 0, FILE_NAME)) return 1;
+    if (from->file[0]) { /* its place among the files may be another by now */
+        const MemoriesLuaHost *host = MemoriesLua_Host(s->lua);
+        char why[256];
+        const int place = host->model_file ? host->model_file(host->context, from->file, why, sizeof(why)) : -1;
+        if (place < 0) return 0;
+        saved.model = service->of_file(place);
+    }
     if (any) saved.handle = 0; /* its place is another's by now */
     if (!(m->handle = service->restore(s->owner, &saved))) return 0;
+    memcpy(m->file, from->file, FILE_NAME);
     for (int k = 0; k < 3; k++) m->feet[k] = from->feet[k];
     m->measured = from->measured != 0;
     m->percent = from->percent < 0 ? 0 : from->percent > 10000 ? 10000 : from->percent;

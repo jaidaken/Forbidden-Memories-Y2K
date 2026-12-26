@@ -82,6 +82,7 @@ int main(void)
     /* Whose model: a card's own, an added one's, a mod's by name (the later of two), none. */
     assert(models->find(9, NULL) == 9 && models->find(730, NULL) == 5 && models->find(800, NULL) == 0x8001 && !models->find(300, NULL) && !models->find(5000, NULL));
     assert(models->find(0, "two") == CARDS_MODEL_MOD_FIRST + 2 && models->find(0, "one") == CARDS_MODEL_MOD_FIRST + 3 && !models->find(0, "three"));
+    assert(models->of_file(MODS_MODEL_FILE_FIRST) == CARDS_MODEL_FILE_FIRST + 1);
     /* A card's art: the disc's record of its base with the mod's over it, or the one it has for the field. */
     assert(models->card_picture(1, 9, &w, &h) == 33 && w == 102 && h == 96 && art_seen == 55 && art_patched == 9 && sectors_read == 1000 + 8 * 7 + 722);
     assert(models->card_picture(1, 730, &w, &h) == 33 && sectors_read == 1000 + 4 * 7 + 722 && !models->card_picture(1, 5000, &w, &h));

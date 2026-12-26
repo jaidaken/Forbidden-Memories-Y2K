@@ -30,6 +30,8 @@ static int find(int card, const char *name)
     return model;
 }
 
+static int of_file(int place) { return CARDS_MODEL_MOD_FIRST + place + 1; }
+
 /* As 3D Monsters' "Card art" has it (mods/3d-monsters/field_art.c). */
 static int card_picture(int owner, int card, int *w, int *h)
 {
@@ -63,7 +65,7 @@ static int cosine(int angle) { return rcos(angle); }
 void MemoriesLuaModels_Install(void)
 {
     static const MemoriesLuaModels models = {
-        find, ModelService_Load, ModelService_Picture, card_picture, ModelService_Free, ModelService_FreeOwner,
+        find, of_file, ModelService_Load, ModelService_Picture, card_picture, ModelService_Free, ModelService_FreeOwner,
         ModelService_Save, ModelService_Restore, ModelService_Play, ModelService_Seek, ModelService_Speed, ModelService_RowFrames,
         ModelService_Animation, ModelService_Sounds, ModelService_ReadRecord, ModelService_Begin, ModelService_End,
         ModelService_Draw, ModelService_Bounds, ModelService_Settle, ModelService_Body, ModelService_Parts, ModelService_Project,

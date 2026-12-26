@@ -972,6 +972,13 @@ if(BUILD_TESTING)
         target_compile_options(memories_lua_model_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
     endif()
     add_test(NAME pc_lua_model COMMAND memories_lua_model_test)
+    # What looks a mod's model over before the game parses it (src/pc/models/model_check.c).
+    add_executable(memories_model_check_test tests/pc/model_check_test.c src/pc/models/model_check.c)
+    target_include_directories(memories_model_check_test PRIVATE src)
+    if(NOT MSVC)
+        target_compile_options(memories_model_check_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    add_test(NAME pc_model_check COMMAND memories_model_check_test)
     # The game's side of it (src/pc/models/lua_models.c), over stand-ins of the service and the cards: its structures are the
     # console's, so a 32-bit program, on Linux.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

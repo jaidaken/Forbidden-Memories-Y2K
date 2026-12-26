@@ -1,0 +1,219 @@
+/* src/pc/models/model_check.c: a small model made here, that it takes, and the same with one thing wrong at a time, which it
+ * says; then with any word changed to anything, where it only has to come back (the sanitizers' builds see where it reads). */
+#include "pc/models/model_check.h"
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { WORDS = 1024, ROOM = 1200, COORDINATE_PARENT = 20 };
+#define TOP 0x80000000u
+static uint32_t w[WORDS];
+/* where its things are */
+static unsigned headers, animated, plain, shared, first_block, polygons_block, shared_block, sequence, kinds, commands, keys, places, corners, normals,
+    results, lit, plain_records, shared_records, picture_header, picture_block, pixels, end;
+
+static unsigned put(unsigned at, unsigned count, const uint32_t *values)
+{
+    memcpy(w + at, values, count * 4);
+    return at + count;
+}
+#define PUT(at, ...) put(at, sizeof((uint32_t[]){__VA_ARGS__}) / 4, (uint32_t[]){__VA_ARGS__})
+#define TO(at) (0x80000000u | (at))
+
+static void make(void)
+{
+    unsigned at;
+    memset(w, 0, sizeof(w));
+    headers = 16, animated = 17, plain = 23, shared = 28, picture_header = 34;
+    first_block = 40, picture_block = 60, polygons_block = 80, shared_block = 90;
+    kinds = 120, commands = 130, keys = 150, places = 200, corners = 300, normals = 320, results = 340, lit = 360;
+    plain_records = 400, shared_records = 420, pixels = 500, end = 700;
+    PUT(headers, 4);
+    PUT(animated, 5, 5, TO(kinds), TO(commands), TO(keys), TO(places));
+    PUT(plain, 4, TO(plain_records), TO(corners), TO(normals), TO(places));
+    PUT(shared, 5, TO(shared_records), TO(corners), TO(results), TO(normals), TO(lit));
+    PUT(picture_header, 2, TO(pixels), TO(pixels + 64));
+    PUT(0, end * 4, 0, headers, 3, first_block, polygons_block, 0);
+    /* its first unit: the animation, one part of it; then a picture with its palette */
+    sequence = PUT(first_block, picture_block, animated, TOP | 1, 0x03800000, TOP | 1 << 16 | 8);
+    PUT(sequence, 0x04000001, 1 << 16 | 7, 0, 0xFFFF1000, 0, 0, 1);
+    PUT(picture_block, 0xFFFFFFFF, picture_header, TOP | 1, 0x02000001, TOP | 1 << 16 | 7, 256 << 16 | 640, 4 << 16 | 16, 0, 248 << 16 | 640, 1 << 16 | 16, 0);
+    /* its second: a triangle and a quad, and two triangles that share their corners */
+    at = PUT(polygons_block, shared_block, plain, TOP | 1, 0x0080000D, TOP | 1 << 16 | 2, 0);
+    (void)at;
+    PUT(shared_block, 0xFFFFFFFF, shared, TOP | 2, 0x01000000, TOP | 7, 4, 0, 0, 2, 0, 0, 0x01000015, TOP | 1 << 16 | 2, 0);
+    PUT(kinds, TOP | 1, 0x03002019);
+    PUT(commands, 0x80000002, 0x00040000, 0x00040005, 0x80020006, 0x80000001, 0x80000007, 0x00080008, 0x00080003, 0x80020006, 0x80000006);
+    PUT(places, 1); /* one part, its own root; all zeros is a place */
+    PUT(plain_records, 0, 0x001A0000, 0, 0u | 0u << 16, 1u | 2u << 16, 1u | 3u << 16);
+    ((uint16_t *)(void *)(w + plain_records))[7] = 0;
+    PUT(shared_records, 0, 0x001A0000, 1u << 16, 0, 0, 1, 2u << 16);
+}
+
+static char why[200];
+static int check(void) { return ModelCheck_Data((const unsigned char *)w, sizeof(w), ROOM * 4, 0, why, sizeof(why)); }
+static int failures;
+/* The model with `count` words of it changed, from `at` on: refused, with `says` in the reason. */
+static void wrong(const char *says, unsigned at, uint32_t value)
+{
+    make();
+    w[at] = value;
+    if (check() || !strstr(why, says)) fprintf(stderr, "word %u as %08x: \"%s\", not \"%s\"\n", at, value, why, says), failures++;
+}
+static void taken(const char *what)
+{
+    if (!check()) fprintf(stderr, "%s: refused: %s\n", what, why), failures++;
+}
+
+int main(int argc, char **argv)
+{
+    const int changed = argc > 1 ? atoi(argv[1]) : 60000;
+    uint32_t seed = 1;
+    make();
+    taken("the model");
+    wrong("more than there are", 0, WORDS * 4 + 4);
+    wrong("flags", 1, 1);
+    wrong("sections' headers", 2, WORDS);
+    wrong("over something else", 2, 3);
+    wrong("units", 3, 61);
+    wrong("units", 3, 2);
+    wrong("16 at most", plain, 17);
+    wrong("without its sections", animated + 2, TO(WORDS));
+    wrong("a block of primitives: outside", 5, WORDS - 2);
+    wrong("unit 2 is nowhere", 6, 0xFFFFFFFF);
+    wrong("without a header", polygons_block + 1, plain + 1);
+    wrong("a block of", polygons_block + 2, 1);           /* not said to be offsets */
+    wrong("a block of", shared_block + 2, TOP);           /* none, in a later one */
+    wrong("a block of primitives: over", shared_block, polygons_block); /* round and round */
+    wrong("leads nowhere", shared_block, 0);
+    wrong("a primitive", polygons_block + 4, 1 << 16 | 2); /* it would never be given what draws it */
+    wrong("a kind the game does not know", polygons_block + 3, 0);
+    wrong("a kind the game does not know", polygons_block + 3, 0x05000000);
+    wrong("a kind the game does not know", polygons_block + 3, 0x0082000D);
+    wrong("a kind the game does not know", polygons_block + 4, TOP | 1 << 16 | 1);
+    wrong("polygons: outside", polygons_block + 4, TOP | 0x7FFF << 16 | 2);
+    wrong("polygons: outside", polygons_block + 5, WORDS);
+
+    wrong("corner", plain_records + 3, 0xFFFFu << 16);
+    wrong("corner", plain_records + 4, 0xFFFFu);
+    wrong("texture page 9 of row 1", plain_records + 1, 0x0019u << 16);
+    wrong("texture page", plain_records + 1, 0x041Au << 16);   /* a bank of its own */
+    wrong("texture page", plain_records + 1, 0x009Du << 16);   /* eight bits, half of it on the next one */
+    wrong("past the end", shared_block + 5, 0x10000);
+    wrong("past the end", shared_block + 6, 0x7FFFFFFF);
+    wrong("work area of shared corners: outside", shared_block + 7, 500);
+    wrong("work area of shared corners: over", shared + 3, TO(places));
+    wrong("no places", polygons_block + 3, 0xD);
+    wrong("twice", shared_block + 11, 0x01800015);
+    wrong("places for", places, 61);
+    wrong("worked out already", places + 1, 1);
+    wrong("hangs on", places + COORDINATE_PARENT, places + 1); /* on itself */
+    wrong("hangs on", places + COORDINATE_PARENT, places + 2);
+    wrong("outside its place", picture_block + 5, 256 << 16 | 0);
+    wrong("outside its place", picture_block + 6, 4 << 16 | 300);
+    wrong("outside its place", picture_block + 9, 9 << 16 | 16);
+    wrong("past the end", picture_block + 7, WORDS);
+    wrong("a palette it carries: over", picture_header + 2, TO(sequence));
+    wrong("a picture unit", picture_block + 4, TOP | 2 << 16 | 7);
+    wrong("animated parts", first_block + 4, TOP | 59 << 16 | 8);
+    wrong("no animation", first_block + 3, 0x01000008);
+    wrong("none of its parts", sequence, 0x04000002);
+    wrong("none of its parts", sequence, 0x04000015);
+    wrong("none of its parts", sequence, 0x03000001);
+    wrong("none of its parts", sequence + 1, 1 << 16 | 8);
+    wrong("something else than its parts", animated + 5, TO(corners));
+    wrong("does not know", kinds + 1, 0x03002020);
+    wrong("kinds are wrong", kinds, TOP | 200);
+    wrong("rows are wrong", sequence + 6, 0);                 /* nothing before its first */
+    wrong("rows are wrong", sequence + 6, 0xFFF0);
+    wrong("rows are wrong", commands + 3, 0x800A0006);        /* a row there is none of */
+    wrong("rows are wrong", commands + 9, 0x00040000);        /* never an end */
+    wrong("rows are wrong", commands + 2, 0x01040005);        /* a kind that it does not have */
+    wrong("rows are wrong", commands + 2, 0x0004FFFF);        /* a key that is not there */
+    wrong("first key of a row", commands + 6, 0x00080000 | (places - keys));
+    wrong("work area", picture_header + 1, TO(commands));
+    wrong("rows are wrong", commands + 2, 0x0000FFFF);        /* the same, and no frame of it */
+    wrong("shared corners without", shared + 2, TO(WORDS));
+    wrong("polygons without", plain + 2, TO(WORDS));
+    wrong("places are not there", plain + 4, TO(WORDS));
+    wrong("rows are wrong", commands + 7, 0x0008FFFF);        /* in a row that only play() starts */
+    wrong("parts' places: outside", plain + 4, TO(first_block));
+    wrong("not at the start", polygons_block + 3, 0x03800000);
+    wrong("a primitive: outside", polygons_block + 4, TOP | 1 << 16 | 0x7FF0);
+    make();
+    w[2] = WORDS - 1, w[WORDS - 1] = 1;
+    if (check() || !strstr(why, "a sections' header: outside")) fprintf(stderr, "the last header: \"%s\"\n", why), failures++;
+    make();
+    w[2] = WORDS - 2, w[WORDS - 2] = 1, w[WORDS - 1] = 2;
+    if (check() || !strstr(why, "a sections' header: outside")) fprintf(stderr, "the last header's sections: \"%s\"\n", why), failures++;
+    make(); /* a block that ends with the data, before what it holds */
+    w[5] = WORDS - 3, w[WORDS - 3] = 0xFFFFFFFF, w[WORDS - 2] = plain, w[WORDS - 1] = TOP | 1;
+    if (check() || !strstr(why, "a primitive: outside")) fprintf(stderr, "the last block: \"%s\"\n", why), failures++;
+    make(); /* a texture window: a word before the polygon, and only such a one */
+    w[shared_block + 2] = TOP | 1, w[shared_block + 3] = 0x0000020D, w[shared_block + 4] = TOP | 1 << 16 | 2, w[shared_block + 1] = plain, w[shared_block + 5] = 20;
+    PUT(plain_records + 20, 0xE2000000, 0, 0x001A0000, 0, 0, 1u | 2u << 16, 0);
+    taken("a texture window");
+    w[plain_records + 20] = 0x64000000;
+    if (check() || !strstr(why, "window")) fprintf(stderr, "no window: \"%s\"\n", why), failures++;
+    make(); /* a row of twenty keys, 255 frames each */
+    w[animated + 3] = TO(700);
+    w[700] = 0x80000002;
+    for (int i = 1; i <= 20; i++) w[700 + i] = 0x00FF0000;
+    PUT(721, 0x80020018, 0x80000001, 0x80000007, 0x00080008, 0x00080003, 0x80020018, 0x80000018);
+    if (check() || !strstr(why, "too long")) fprintf(stderr, "a long row: \"%s\"\n", why), failures++;
+    for (int i = 1; i <= 20; i++) w[700 + i] = 0x00100000;
+    PUT(721, 0x80020018, 0x80000001, 0x80000007, 0x00080008, 0x00080003, 0x80020018, 0x80000018);
+    w[700] = 0x80000002;
+    taken("twenty keys");
+    /* A row of no time at all: the game would look for a frame to show for good. */
+    make();
+    w[commands + 1] = 0, w[commands + 2] = 5, w[commands + 6] = 8, w[commands + 7] = 3;
+    if (check() || !strstr(why, "rows are wrong")) fprintf(stderr, "no time: \"%s\"\n", why), failures++;
+    /* The work area may go past the data, in the memory it is given, and not past that. */
+    make();
+    w[2 + 0] = headers, w[picture_block + 3] = 0x01000008, w[picture_block + 4] = TOP | 7; /* without a picture it is where the size says */
+    w[0] = WORDS * 4;
+    taken("a work area after the data");
+    if (ModelCheck_Data((const unsigned char *)w, sizeof(w), sizeof(w), 0, why, sizeof(why)) || !strstr(why, "work area")) fprintf(stderr, "no room: \"%s\"\n", why), failures++;
+    if (ModelCheck_Data((const unsigned char *)w, 0, ROOM * 4, 0, why, sizeof(why))) failures++;
+    /* Too little of a file, and texture pages of its own. */
+    if (ModelCheck_Data((const unsigned char *)w, 40, ROOM * 4, 0, why, sizeof(why))) failures++;
+    make();
+    w[plain_records + 1] = 0x001E0000;
+    if (check() || !ModelCheck_Data((const unsigned char *)w, sizeof(w), ROOM * 4, 1, why, sizeof(why))) fprintf(stderr, "page 14: %s\n", why), failures++;
+    {   /* a whole record: its bank's notes and its rows' sounds */
+        static unsigned char record[sizeof(w) + 180 * 2048];
+        unsigned char *const bank = record + sizeof(w) + 128 * 2048, *const sounds = record + sizeof(w) + 179 * 2048;
+        static const struct { int bank; unsigned at; unsigned char value; const char *says; } bad[] = {
+            {1, 0, 33, "33 notes"}, {1, 3, 0x80, "notes"}, {1, 9, 0x12, "which the game does not have"}, {0, 0, 10, "of row 10"}, {0, 1, 32, "note 32"}};
+        make();
+        memcpy(record, w, sizeof(w));
+        bank[0] = 2, bank[8] = 0x01, bank[9] = 0x11, bank[10] = bank[11] = 0xFF;
+        sounds[0] = 3, sounds[1] = 31, sounds[4] = 9, sounds[5] = 200, sounds[7] = 0x80;
+        if (!ModelCheck_Record(record, sizeof(w), ROOM * 4, 0, why, sizeof(why))) fprintf(stderr, "a record: %s\n", why), failures++;
+        for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+            unsigned char *const at = (bad[i].bank ? bank : sounds) + bad[i].at, before = *at;
+            *at = bad[i].value;
+            if (ModelCheck_Record(record, sizeof(w), ROOM * 4, 0, why, sizeof(why)) || !strstr(why, bad[i].says)) fprintf(stderr, "record %u: \"%s\"\n", i, why), failures++;
+            *at = before;
+        }
+        w[1] = 1;
+        memcpy(record, w, sizeof(w));
+        if (ModelCheck_Record(record, sizeof(w), ROOM * 4, 0, why, sizeof(why))) failures++;
+    }
+    /* Anything. */
+    for (int i = 0; i < changed; i++) {
+        make();
+        for (int changes = 1 + i % 3; changes; changes--) {
+            seed = seed * 1103515245u + 12345u;
+            unsigned at = (seed >> 8) % end;
+            seed = seed * 1103515245u + 12345u;
+            w[at] = seed & 0x10000 ? w[at] ^ 1u << (seed >> 20) % 32 : seed & 0x20000 ? w[at] + (seed >> 24) - 128 : seed * 7u;
+        }
+        (void)check();
+    }
+    if (failures) return 1;
+    puts("model_check_test: ok");
+    return 0;
+}

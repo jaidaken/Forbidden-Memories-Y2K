@@ -802,6 +802,11 @@ drive reads as it reads `MODEL.MRG`) and by 3D Monsters. A mod that replaces
 has changed since the game started fights as its `base` (as Blue-eyes
 without one), and 3D Monsters stands the base, until the next launch.
 
+A model that is broken does the same: the port looks each over the first time it is wanted (`src/pc/models/model_check.c`), and the
+log and the Mods window say what is wrong. Its places, polygons, texture pages, animation rows, sounds and work area have to lie where the game can
+follow them. What only looks or sounds wrong is taken as it is, and neither an attack's own code nor the metadata is
+looked at: a fight with a file that is wrong there may never come to its end.
+
 Like data overrides, a mod with models needs a restart. Models take their
 places in the order the mods load, so a model's place is not fixed from one
 set of mods to the next: cards name models, never their places.
@@ -3961,7 +3966,7 @@ pictures at once, all the mods together 24 and 48.
 
 | | |
 |---|---|
-| `yfm.model.load(card[, stance])` | the model of a card, by its number, or of a mod's [`models`](#battle-models-monsters-the-disc-does-not-have), by its name (this mod's or another's): a number, or `nil` and why. `stance` is `"attack"` (without it) or `"defense"`, each with an attack of its own. It takes some milliseconds: one a frame is best |
+| `yfm.model.load(card[, stance])` | the model of a card, by its number; of a mod's [`models`](#battle-models-monsters-the-disc-does-not-have), by its name (this mod's or another's); or of a file of the script's own mod, `"models/dragon.mrg"`, below: a number, or `nil` and why. `stance` is `"attack"` (without it) or `"defense"`, each with an attack of its own. It takes some milliseconds: one a frame is best |
 | `yfm.model.free(model)` | lets go of a model, or of a picture (below) |
 | `yfm.model.field()` | whether the duel's field is what the game shows, seen across or from above: when a model on it makes sense |
 | `yfm.model.draw(model[, where])` | draws it in this frame: the pixels it covers, `left`, `top`, `right`, `bottom`, and the depth of its nearest part; `nil` when nothing of it was seen, the frame had no room for it, or the game draws nothing now |
@@ -4000,6 +4005,12 @@ that was already drawn or measured in the frame.
 What a script draws leaves the game's own 3D as it was. `yfm.model.keep_view(true)`
 is for a script that takes the place of a C mod which left it otherwise (3D Monsters): what the game draws later in the frame
 finds the geometry set for the script's view.
+
+**A model from a file.** The file is one [record](#the-record), of at most 276 sectors, and needs no entry in mod.json: a `models` name that is the
+same comes first. It is looked over before the game sees it, and `load` says what is wrong with one that is broken. All of `yfm.model` works on it
+but `effect`, which is `false`: an attack's code in a file cannot be looked over. The scripts have 64 such files at once, with names of up to 63
+letters. A file that changes while the game runs has to be loaded again; one in a save state is read again after the load, and if it is
+gone or broken by then its model is not there.
 
 **Pictures among them.** A flat picture is drawn with the models, behind and before them by its depth:
 

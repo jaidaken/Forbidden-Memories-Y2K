@@ -235,8 +235,12 @@ typedef struct {
     int stale;      /* its file was found gone or changed: not read again until the next launch */
     int geometry;   /* sectors of model data of a model bigger than a record; 0 for a record */
     int pages;      /* its own texture pages, after the record's other stages */
+    int sound;      /* looked over (Mods_SetModelCheck): 1 good, -1 not, 0 not yet */
 } ModModel;
 static ModModel *models;
+static ModModel model_files[MODS_MODEL_FILES]; /* a script's own (Mods_ModelFile); a free one has no path */
+/* Their paths, not of the heap: they come as the game runs, and a state's load puts the translated build's heap back. */
+static char model_file_paths[MODS_MODEL_FILES][PATH_MAX_];
 static int model_count, model_capacity;
 static int models_settled; /* Mods_ModelsSettle was called: the cards are built */
 static unsigned char *arenas[MODEL_ARENAS];
@@ -2725,14 +2729,23 @@ static int layout_disc_files(void)
 }
 
 static int read_file(int model, unsigned char *out);
+static void *map_file(int file, size_t size);
+static void unmap_file(void *image, size_t size);
+
+static ModModel *model_at(int i)
+{
+    if (i >= MODS_MODEL_FILE_FIRST) return i - MODS_MODEL_FILE_FIRST < MODS_MODEL_FILES ? &model_files[i - MODS_MODEL_FILE_FIRST] : NULL;
+    return i >= 0 && i < model_count ? &models[i] : NULL;
+}
 
 /* Model `model`'s whole record, as read_file reads it, into `out` (a
  * record's bytes); a file shorter than the record reads as zeros past its
  * end. 0 for a model bigger than a record, which has no record of its own. */
 static int read_record(int model, unsigned char *out)
 {
-    if (model < 0 || model >= model_count || models[model].geometry || !read_file(model, out)) return 0;
-    memset(out + models[model].size, 0, (size_t)MODEL_RECORD_SECTORS * SECTOR - models[model].size);
+    const ModModel *one = model_at(model);
+    if (!one || one->geometry || !read_file(model, out)) return 0;
+    memset(out + one->size, 0, (size_t)MODEL_RECORD_SECTORS * SECTOR - one->size);
     return 1;
 }
 
@@ -2742,27 +2755,28 @@ static int read_record(int model, unsigned char *out)
  * files are), so a parser is never handed a model that changed under it. */
 static int read_file(int model, unsigned char *out)
 {
+    ModModel *const one = model_at(model);
     size_t size, got = 0;
     struct stat info;
     int file;
-    if (model < 0 || model >= model_count || !models[model].path || models[model].stale) return 0;
+    if (!one || !one->path || one->stale) return 0;
 #ifdef _WIN32
-    file = open(models[model].path, O_RDONLY | O_BINARY);
+    file = open(one->path, O_RDONLY | O_BINARY);
 #else
-    file = open(models[model].path, O_RDONLY);
+    file = open(one->path, O_RDONLY);
 #endif
     /* Gone, another size or other bytes: stale. Not opened or not read
      * whole (a scanner holding the file): tried again next time. */
     if (file < 0) {
-        if (errno == ENOENT) models[model].stale = 1;
+        if (errno == ENOENT) one->stale = 1;
         return 0;
     }
-    if (fstat(file, &info) || (uint64_t)info.st_size != models[model].size) {
-        if (!fstat(file, &info) && (uint64_t)info.st_size != models[model].size) models[model].stale = 1;
+    if (fstat(file, &info) || (uint64_t)info.st_size != one->size) {
+        if (!fstat(file, &info) && (uint64_t)info.st_size != one->size) one->stale = 1;
         close(file);
         return 0;
     }
-    size = models[model].size;
+    size = one->size;
     while (got < size) {
 #ifdef _WIN32
         int chunk = _read(file, out + got, (unsigned)(size - got));
@@ -2774,8 +2788,8 @@ static int read_file(int model, unsigned char *out)
     }
     close(file);
     if (got < size) return 0;
-    if (hash_bytes(2166136261u, out, size) != models[model].hash) {
-        models[model].stale = 1;
+    if (hash_bytes(2166136261u, out, size) != one->hash) {
+        one->stale = 1;
         return 0;
     }
     return 1;
@@ -2794,6 +2808,43 @@ static int read_model(int model, int first, int count, unsigned char *out)
     if (ok) memcpy(out, record + (size_t)first * SECTOR, (size_t)count * SECTOR);
     free(record);
     return ok ? count : 0;
+}
+
+static int (*model_check)(const unsigned char *data, size_t bytes, size_t room, int pages, char *why, size_t why_size);
+void Mods_SetModelCheck(int (*check)(const unsigned char *, size_t, size_t, int, char *, size_t)) { model_check = check; }
+
+/* Where the game parses a record: its slot's model data and what follows it, up to the modules (model_service.c, ARENA_*). */
+#define MODEL_ROOM 0x35000u
+/* Whether model `i` may be given to the game, looked at once; what is wrong with it in `why`. */
+static int look_over(int i, char *why, size_t why_size)
+{
+    ModModel *one = model_at(i);
+    unsigned char *file;
+    const size_t front = one ? (size_t)(one->geometry ? one->geometry : MODEL_STAGE0_SECTORS) * SECTOR : 0;
+    if (!one || !one->path) return 0;
+    if (one->sound || !model_check) {
+        if (one->sound < 0) snprintf(why, why_size, "its model data is broken");
+        return one->sound >= 0;
+    }
+    file = malloc(one->geometry ? one->size : (size_t)MODEL_RECORD_SECTORS * SECTOR);
+    if (!file || !(one->geometry ? read_file(i, file) : read_record(i, file))) { /* not now: asked again next time */
+        snprintf(why, why_size, "it cannot be read");
+        free(file);
+        return 0;
+    }
+    one->sound = model_check(file, front, one->geometry ? MODEL_ARENA_SIZE : MODEL_ROOM, one->pages, why, why_size) ? 1 : -1;
+    free(file);
+    return one->sound > 0;
+}
+static int model_sound(int i)
+{
+    const ModModel *one = model_at(i);
+    const int before = one ? one->sound : 0;
+    char why[200] = "";
+    if (look_over(i, why, sizeof(why))) return 1;
+    if (one && one->sound < 0 && !before && one->name)
+        warn(&mods[one->mod], 0, "model %s is broken and is left out, its base stands in: %s", one->name, why);
+    return 0;
 }
 
 int Mods_ModelCount(void) { return model_count; }
@@ -2823,8 +2874,61 @@ int Mods_Model(int i, const char **name, const JsonValue **base, int *mod)
 
 int Mods_ModelSector(int i)
 {
-    return i >= 0 && i < model_count && models[i].path && !models[i].stale && !models[i].geometry
-               ? MODEL_SECTORS + i * MODEL_RECORD_SECTORS : -1;
+    const ModModel *one = model_at(i);
+    return one && one->path && !one->stale && !one->geometry && model_sound(i) ? MODEL_SECTORS + i * MODEL_RECORD_SECTORS : -1;
+}
+
+int Mods_ModelFile(int mod, const char *file, char *why, size_t why_size)
+{
+    char path[PATH_MAX_];
+    int handle, place = -1;
+    struct stat info;
+    unsigned char *image;
+    unsigned hash;
+    if (mod < 0 || mod >= mod_count || !Paths_Contained(file) || snprintf(path, sizeof(path), "%s/%s", mods[mod].directory, file) >= (int)sizeof(path)) {
+        snprintf(why, why_size, "%s is outside the mod", file);
+        return -1;
+    }
+#ifdef _WIN32
+    handle = open(path, O_RDONLY | O_BINARY);
+#else
+    handle = open(path, O_RDONLY);
+#endif
+    if (handle < 0 || fstat(handle, &info) || info.st_size <= 0) {
+        if (handle >= 0) close(handle);
+        snprintf(why, why_size, "the mod has no file %s, nor has any mod a model of that name", file);
+        return -1;
+    }
+    if ((uint64_t)info.st_size > (uint64_t)MODEL_RECORD_SECTORS * SECTOR || !(image = map_file(handle, (size_t)info.st_size))) {
+        close(handle);
+        snprintf(why, why_size, "%s is larger than a model's record (%d bytes), or cannot be read", file, MODEL_RECORD_SECTORS * SECTOR);
+        return -1;
+    }
+    close(handle);
+    hash = hash_bytes(2166136261u, image, (size_t)info.st_size);
+    unmap_file(image, (size_t)info.st_size);
+    for (int i = 0; i < MODS_MODEL_FILES; i++) {
+        const ModModel *one = &model_files[i];
+        if (!one->path) place = place < 0 ? i : place;
+        else if (one->mod == mod && !strcmp(one->path, path)) { place = i; break; } /* the same, or as it was before */
+    }
+    if (place < 0) {
+        snprintf(why, why_size, "the scripts have %d files of models already", MODS_MODEL_FILES);
+        return -1;
+    }
+    if (!model_files[place].path || model_files[place].hash != hash || model_files[place].size != (unsigned)info.st_size) {
+        memcpy(model_file_paths[place], path, strlen(path) + 1);
+        model_files[place] = (ModModel){.mod = mod, .base_set = 1, .path = model_file_paths[place], .size = (unsigned)info.st_size, .hash = hash};
+    }
+    model_files[place].stale = 0;
+    if (!look_over(MODS_MODEL_FILE_FIRST + place, why, why_size)) return -1;
+    return MODS_MODEL_FILE_FIRST + place;
+}
+static void model_files_drop(int mod)
+{
+    for (int i = 0; i < MODS_MODEL_FILES; i++) {
+        if (model_files[i].mod == mod) memset(&model_files[i], 0, sizeof(model_files[i]));
+    }
 }
 
 /* Fills battle slot `slot`'s window with model i's record, and for a bigger
@@ -2837,7 +2941,9 @@ static int fill_window(int slot, int i, int data)
     window_model[slot] = -1;
     pending[slot] = 0;
     window_page_count[slot] = 0;
-    if (i >= 0 && i < model_count && models[i].geometry) {
+    if (!model_sound(i)) { /* also for what a state brings: the file may be another by now */
+        ok = 0;
+    } else if (i >= 0 && i < model_count && models[i].geometry) {
         size_t front = (size_t)models[i].geometry * SECTOR, stage0 = (size_t)MODEL_STAGE0_SECTORS * SECTOR;
         ok = arenas[slot] && (file = malloc(models[i].size)) != NULL && read_file(i, file);
         if (ok) {
@@ -3625,7 +3731,7 @@ static int add_model(Mod *mod, int index, const JsonValue *entry, int at)
     models[model_count].base_set = models_settled;
     models[model_count].size = (unsigned)info.st_size;
     models[model_count].hash = hash_bytes(2166136261u, image, (size_t)info.st_size);
-    models[model_count].stale = 0;
+    models[model_count].stale = models[model_count].sound = 0;
     models[model_count].geometry = geometry;
     models[model_count].pages = (int)pages;
     unmap_file(image, (size_t)info.st_size);
@@ -7014,6 +7120,10 @@ static int script_card_tag(void *context, int id, const char *key, char *out, si
 {
     return host_card_tag(HOST(context), id, key, out, size);
 }
+static int script_model_file(void *context, const char *file, char *why, size_t why_size)
+{
+    return Mods_ModelFile((int)(owner(HOST(context)) - mods), file, why, why_size);
+}
 static long script_limit_of(void *context, const char *name) { return limit_source ? host_limit(HOST(context), name) : -2; }
 
 static const MemoriesLuaView *lua_view;
@@ -7126,6 +7236,7 @@ static void lua_close_script(int i)
 {
     LuaGame_Close(mods[i].lua);
     MemoriesLuaModel_Close(mods[i].lua);
+    model_files_drop(i);
     script_media_free(i);
     take_pads(i, 0, 0); /* what it had taken of the player's goes back */
     take_pads(i, 1, 0);
@@ -7204,7 +7315,7 @@ static void lua_start_script(int i)
         .overlay_size = script_overlay_size, .draw_text = script_draw_text, .text_width = script_text_width,
         .area = script_area, .draw_text_px = script_draw_text_px, .text_width_px = script_text_width_px,
         .fill = script_fill, .subscribe = script_subscribe, .unsubscribe = script_unsubscribe, .view = &lua_view,
-        .models = &lua_models, .owner = SCRIPT_MODELS_OWNER(i),
+        .model_file = script_model_file, .models = &lua_models, .owner = SCRIPT_MODELS_OWNER(i),
         .picture_new = script_picture_new, .sound_new = script_sound_new, .pad_take = script_pad_take,
         .menu_open = script_menu_open, .menu_height = script_menu_height, .hide_hud = script_hide_hud, .card_notes = script_card_notes,
         .card_tag = script_card_tag, .limit = script_limit_of,

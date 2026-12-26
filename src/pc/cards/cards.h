@@ -73,6 +73,8 @@ int Cards_ModelId(int id);
  * parses its model data, until Cards_ModelParsed (NULL otherwise).
  * Cards_ModelLoads: the slot loads a model, any model. */
 #define CARDS_MODEL_MOD_FIRST 0x8000
+/* From here on a script's own files (Mods_ModelFile), which no card has: for Cards_ModelSector alone. */
+#define CARDS_MODEL_FILE_FIRST (CARDS_MODEL_MOD_FIRST + 0x17000)
 int Cards_ModelWindow(int slot, int model);
 void Cards_ModelLoads(int slot);
 unsigned char *Cards_ModelArena(int slot);

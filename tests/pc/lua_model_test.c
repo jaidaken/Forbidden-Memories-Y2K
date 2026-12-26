@@ -36,6 +36,7 @@ static int entry(int owner, int handle) { return ModelHandles_Entry(&pool, owner
 static int row_length(int row) { return row == 9 ? 0 : 8 * row; } /* in frames; it has no row 9 */
 
 static int its_find(int card, const char *name) { return name ? !strcmp(name, "own") ? 0x8001 : 0 : card < 723 ? card : 0; }
+static int its_of_file(int place) { return 0x8001 + place; }
 static int its_load(int owner, int model, int stance)
 {
     const int handle = unreadable || model < 1 ? 0 : ModelHandles_Take(&pool, owner, 0);
@@ -266,7 +267,7 @@ static int its_field(void) { return !no_frame; }
 static int its_sine(int a) { return a == 1024 ? 4096 : a == 3072 ? -4096 : a == 512 ? 2896 : 0; }
 static int its_cosine(int a) { return a == 0 ? 4096 : a == 2048 ? -4096 : a == 512 ? 2896 : 0; }
 static const MemoriesLuaModels service = {
-    its_find, its_load, its_picture, its_card_picture, its_free, its_free_owner, its_save, its_restore, its_play,
+    its_find, its_of_file, its_load, its_picture, its_card_picture, its_free, its_free_owner, its_save, its_restore, its_play,
     its_seek, its_speed, its_row_frames, its_animation, its_sounds, its_read_record, its_begin, its_end, its_draw,
     its_bounds, its_settle, its_body, its_parts, its_project, its_draw_picture, its_effect, its_effect_state,
     its_effect_end, its_lent, its_field, its_sine, its_cosine};
@@ -430,7 +431,7 @@ static void answers(void)
              "local s = M.sounds(m) assert(#s == 2 and s[1].row == 3 and s[1].note == 60 and s[1].when == 40 and not s[1].voice and s[2].voice)\n"
              "local r = M.record(m, 7, 2) assert(#r == 4096 and r:byte() == 7 and r:byte(-1) == 7 and #M.record(m, 0, 276) == 565248)\n"
              "assert(M.effect(m, -30, 40) and M.effect_state(m).started and M.effect_state(m).frames == 33) M.effect_end() assert(M.effect_state(m) == nil)\n"
-             "assert(M.load('own') == 2 and select(2, M.load('other')):find('no mod') and select(2, M.load(5000)):find('no model'))\n"
+             "assert(M.load('own') == 2 and select(2, M.load('other')):find('no file other') and select(2, M.load(5000)):find('no model'))\n"
              "assert(M.effect(m, 2))");
     assert(held[0].speed == 4 && held[1].model == 0x8001 && effect_target == 2 && !effect_x);
     in_frame("local colors = {} for i = 1, 256 do colors[i] = string.pack('<I2', i == 256 and 0x8001 or 0x1234) end colors = table.concat(colors)\n"
@@ -538,10 +539,11 @@ static void inside_a_call(void)
 /* --- save states ----------------------------------------------------------- */
 
 static unsigned char kept[MEMORIES_LUA_STATE_SIZE];
+static const char *whose = "one"; /* the state that is in it */
 static void copy_state(int owner, void *data, size_t size, unsigned version, void *back)
 {
     (void)version;
-    if (owner != find("one")) return;
+    if (owner != find(whose)) return;
     assert(size == sizeof(kept));
     memcpy(back ? data : kept, back ? kept : data, size);
 }
@@ -608,6 +610,7 @@ static void states(void)
     well();
 
     /* A place that another script has now goes to none that asks for its own: only the first of these three moves. */
+    whose = "two";
     script("");
     script_of_mod("two", "yfm.state = {} local M = yfm.model function frame() local s = yfm.state if not s.a then s.a, s.b, s.c = M.load(5), M.load(6), M.load(7) end end");
     frames(1);
@@ -620,8 +623,10 @@ static void states(void)
     assert(held[0].model == 8);
     load_state();
     well();
+    assert(ModelHandles_Held(&pool, SCRIPT_OWNER(two)) == 3 && ModelHandles_Held(&pool, SCRIPT_OWNER(one)) == 1);
     assert(held[0].model == 8 && held[1].model == 6 && held[2].model == 7 && held[3].model == 5);
     script_of_mod("two", "");
+    whose = "one";
 
     /* Its pictures are the run's: the same after a load, by the same numbers. */
     script("yfm.state = {} local M, p, q = yfm.model function frame() if not p then p, q = M.picture(3, 2, 'abcdef', ('\\1\\2'):rep(256)), M.card_picture(9) end\n"
@@ -687,6 +692,78 @@ static void states(void)
     Mods_DamageLife(1, 8000, 1, 0);
     save_state();
     assert(Mods_Failed(one) && strstr(Mods_Status(one), "models"));
+}
+
+/* A file of the mod's own folder: looked over before the service hears of it, read again after a state, and with no effects. */
+static int looked_over;
+static int look(const unsigned char *data, size_t bytes, size_t room, int pages, char *why, size_t why_size)
+{
+    looked_over++;
+    assert(bytes == 96 * 2048 && room == 0x35000 && !pages && !data[bytes - 1]); /* a short file has zeros after it */
+    if (memcmp(data, "good", 4)) snprintf(why, why_size, "not good");
+    return !memcmp(data, "good", 4);
+}
+static void files(void)
+{
+    Mods_SetModelCheck(look);
+    make_dir("mods/one/models");
+    write_text("mods/one/models/a.mrg", "good, the first");
+    write_text("mods/one/models/b.mrg", "good, the second");
+    write_text("mods/one/bad.mrg", "bad");
+    write_text("mods/two/two.mrg", "good, but another's");
+    in_frame("local a, b, c = M.load('models/a.mrg'), M.load('models/b.mrg', 'defense'), M.load('models/a.mrg') assert(a == 2 and b == 3 and c == 4)\n"
+             "local function why(...) local none, w = M.load(...) assert(none == nil) return w end\n"
+             "assert(why('bad.mrg') == 'not good' and why('none.mrg'):find('no file none.mrg') and why('../two/two.mrg'):find('outside') and why(('x'):rep(64)):find('63'))\n"
+             "for _, f in ipairs{'', 'models', '/etc/passwd', 'models/../../two/two.mrg', '..\\\\two\\\\two.mrg', 'C:/x.mrg'} do assert(why(f), f) end\n"
+             "assert(M.effect(a, m) == false and M.effect(m, a) and M.load('own') == 5)\n"
+             "M.play(a, 2)");
+    assert(held[1].model == 0x8001 + MODS_MODEL_FILE_FIRST && held[2].model == held[1].model + 1 && held[3].model == held[1].model && held[2].stance == 1);
+    assert(looked_over == 3); /* each once */
+    assert(Mods_ModelSector(MODS_MODEL_FILE_FIRST) > 0 && Mods_ModelSector(MODS_MODEL_FILE_FIRST + 63) < 0 && Mods_ModelSector(MODS_MODEL_FILE_FIRST + 64) < 0);
+    {
+        static unsigned char sector[2048];
+        assert(Mods_ModelRead(Mods_ModelSector(MODS_MODEL_FILE_FIRST), 1, sector) == 1 && !strcmp((char *)sector, "good, the first"));
+        write_text("mods/one/models/a.mrg", "good, but not as it was");
+        assert(!Mods_ModelRead(Mods_ModelSector(MODS_MODEL_FILE_FIRST), 1, sector) && Mods_ModelSector(MODS_MODEL_FILE_FIRST) < 0); /* never one that was not looked over */
+    }
+    script("");
+    assert(Mods_ModelSector(MODS_MODEL_FILE_FIRST + 1) < 0); /* they go with the script */
+    /* Changed as the game runs, to one as long: loaded again it is the new one. */
+    script("local M = yfm.model function frame() assert(M.load('models/b.mrg')) end");
+    frames(1);
+    write_text("mods/one/models/b.mrg", "good, the seconD");
+    frames(1);
+    well();
+    {
+        static unsigned char sector[2048];
+        assert(Mods_ModelRead(Mods_ModelSector(MODS_MODEL_FILE_FIRST), 1, sector) == 1 && !strcmp((char *)sector, "good, the seconD"));
+    }
+    /* A state, and a new process that asks for its files in another order. */
+    script("yfm.state = {} local M = yfm.model function frame() local s = yfm.state if not s.b then s.b, s.a = M.load('models/b.mrg'), M.load('models/a.mrg') end M.draw(s.a) M.draw(s.b) end");
+    frames(1);
+    save_state();
+    script("yfm.state = {} local M = yfm.model assert(true) function frame() local s = yfm.state if not s.a then M.load('models/a.mrg') s.a = 1 end end\n"
+           "function reset() local s = yfm.state assert(M.at(s.a) == 1 and M.at(s.b) == 1 and s.b == 1 and s.a == 2 and not M.effect(s.a, s.b)) end");
+    frames(1);
+    load_state();
+    well();
+    assert(held[0].model == 0x8001 + MODS_MODEL_FILE_FIRST + 1 && held[1].model == 0x8001 + MODS_MODEL_FILE_FIRST);
+    /* The file broken since: its model is not there, and nothing else goes wrong. */
+    write_text("mods/one/models/b.mrg", "broken");
+    script("yfm.state = {} function reset() assert(not pcall(yfm.model.at, yfm.state.b) and yfm.model.at(yfm.state.a) == 1) end");
+    load_state();
+    well();
+    /* As many as there are. */
+    {
+        char name[64];
+        for (int i = 0; i < 65; i++) snprintf(name, sizeof(name), "mods/one/models/%d", i), write_text(name, "good");
+    }
+    script("local M, i = yfm.model, 0 function frame() for _ = 1, 16 do if i < 64 then local n, why = M.load('models/' .. i) assert(n, why) M.free(n) i = i + 1 end end\n"
+           "if i == 64 then local none, why = M.load('models/64') assert(not none and why:find('64 files'), why) assert(M.load('models/63')) M.free(1) end end");
+    frames(6);
+    well();
+    script("");
+    Mods_SetModelCheck(NULL);
 }
 
 /* A row played once ends when a state was loaded in the middle of it, or before it began, as it would have. */
@@ -783,6 +860,7 @@ int main(void)
     endings();
     inside_a_call();
     states();
+    files();
     once();
     once_between();
     anything();

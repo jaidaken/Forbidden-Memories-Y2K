@@ -105,6 +105,8 @@ typedef struct MemoriesLuaHost {
     long (*limit)(void *context, const char *name);
     /* The model service (yfm.model, lua_model.h), NULL there until the cards are; and this script's number to it. */
     const struct MemoriesLuaModels *const *models;
+    /* A record in a file of the mod's own folder: its place among the mods' models (Mods_ModelFile), or -1 and why. */
+    int (*model_file)(void *context, const char *file, char *why, size_t why_size);
     int owner;
     const struct MemoriesLuaView *const *view; /* what it reads of the game (lua_view.h), NULL there until the cards are built */
 } MemoriesLuaHost;

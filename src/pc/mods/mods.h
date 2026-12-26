@@ -325,6 +325,15 @@ int Mods_ModelBaseCard(int i, int *card);
 void Mods_ModelsSettle(int (*card)(const struct JsonValue *));
 int Mods_Model(int i, const char **name, const struct JsonValue **base, int *mod);
 int Mods_ModelSector(int i);
+/* What looks a model over before the game is given it (ModelCheck_Record, pc/models/model_check.h): a model of "models"
+ * that it refuses has no sector and no window, so its base stands in. Without one all are taken as they are. */
+void Mods_SetModelCheck(int (*check)(const unsigned char *data, size_t bytes, size_t room, int pages, char *why, size_t why_size));
+/* A record in a file of mod `mod`'s own folder, checked, as a model that only the model service reads (yfm.model.load): its
+ * place in the numbering of Mods_ModelSector, MODS_MODEL_FILE_FIRST up, or -1 and why. The same for the same file. It is in no
+ * list and no signature, and goes with the mod's script. */
+#define MODS_MODEL_FILE_FIRST 0x17000
+#define MODS_MODEL_FILES 64
+int Mods_ModelFile(int mod, const char *file, char *why, size_t why_size);
 int Mods_ModelRead(int lba, int sectors, void *out);
 int Mods_ModelWindow(int slot, int i);
 int *Mods_ModelWindows(unsigned *size);

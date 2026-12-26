@@ -228,7 +228,11 @@ static int mod_model_named(const JsonValue *value)
         if (!Mods_Model(i, &name, NULL, NULL) && name && !strcmp(name, text)) found = CARDS_MODEL_MOD_FIRST + i;
     return found;
 }
-int Cards_ModelSector(int model) { return Mods_ModelSector(mod_model(model)); }
+_Static_assert(CARDS_MODEL_FILE_FIRST == CARDS_MODEL_MOD_FIRST + MODS_MODEL_FILE_FIRST, "the scripts' files are numbered as in mods.h");
+int Cards_ModelSector(int model)
+{
+    return Mods_ModelSector(model >= CARDS_MODEL_FILE_FIRST ? model - CARDS_MODEL_MOD_FIRST : mod_model(model));
+}
 int Cards_ModelWindow(int slot, int model)
 {
     int i = mod_model(model), window = i >= 0 ? Mods_ModelWindow(slot, i) : -1;
