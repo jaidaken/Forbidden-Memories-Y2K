@@ -1,5 +1,7 @@
 /* A mod's model bigger than a MODEL.MRG record in the battle: battle_models.h. */
 #include "battle_models.h"
+#include "pc/cards/cards.h"
+#include "pc/memory.h"
 #include "pc/mods/mods.h"
 #include "pc/guest/state.h"
 #include "pc/debug/log.h"
@@ -8,13 +10,17 @@
 #include "psyq/libgte.h"
 #include "psyq/libgpu.h"
 #include "psyq/libgs.h"
+#include "game/graphics_frame_buffer.h"
+#include "game/main.h"
 #include "game/model.h"
+#include "game/model_slot_getters.h"
 #define MODEL_SLOT_SETUP_EXPLICIT_TRANSFER_ARGS
 #include "game/model_slot_setup.h"
 #include "game/model_slot_control.h"
 #include <stdint.h>
 #include <string.h>
 
+extern GsOT *G32 gGraphics_apOrderingTables[4];
 extern s32 gGraphics_pPacketWorkCursor;   /* GsSetWorkBase's cursor */
 extern u8 gGraphics_bPacketBufferIndex;    /* the frame's half of the packet buffers */
 
@@ -87,19 +93,30 @@ static s32 room(int k)
     return (s32)(PACKETS(k) + gGraphics_bPacketBufferIndex * HALF + HALF) - cursor[k];
 }
 
+/* A fight with a record-sized model of a mod's: the polygons' bytes in each slot, and how long it has been in its phase. Zeros
+ * are no count and no time. */
+static struct {
+    s32 packets[2], phase, frames;
+} fight;
+static int window_polygons; /* of the model being parsed */
+
 static int last_count;
 int BattleModels_LastCount(void) { return last_count; }
 
 void BattleModels_Parsed(const void *hmd, int packet_bytes, int normals)
 {
-    int k = hmd ? arena_of(hmd) : -1;
+    int k = hmd ? arena_of(hmd) : -1, slot;
+    packet_bytes += window_polygons * 8;
+    window_polygons = 0;
     last_count = packet_bytes;
+    for (slot = 0; slot < 2; slot++) if ((uintptr_t)hmd == PACKETS(slot)) fight.packets[slot] = packet_bytes;
     if (k >= 0) {
         parsed.packets[k] = packet_bytes;
         parsed.normals[k] = normals;
     }
 }
 
+void BattleModels_Windows(int polygons) { window_polygons += polygons; }
 void BattleModels_TooManyParts(void) { too_many_parts = 1; }
 
 /* Whether authored page `column` of `row` is the record's or one of the
@@ -278,10 +295,154 @@ int BattleModels_Check(int slot)
     return ok;
 }
 
+/* --- a record-sized model beside what else the frame has -------------------- */
+
+#define IN_AREA 16                        /* what BeginSort gives for one, more its slot */
+#define FRAME_REST 48000                  /* the arena, the effects and the background, after the monsters */
+#define DRAW_SLACK 0x800                  /* the shadow, and what a driver writes ahead */
+#define UNCOUNTED 0x50000                 /* a state from before they were counted */
+static u32 area_used, area_top, area_start;
+static int area_said, left_out_said;
+
+int BattleModels_ModsFight(void)
+{
+    int slot;
+    for (slot = 0; slot < 2; slot++)
+        if (gModel_aSlots[slot].is_active && gModel_aSlots[slot].model_id >= CARDS_MODEL_MOD_FIRST) return 1;
+    return 0;
+}
+/* Its own data, a record's or a bigger model's, and not a model lent to the slot (model_service.c). */
+static int own_data(int slot)
+{
+    return (u32)(uintptr_t)gModel_aSlots[slot].entries - PACKETS(slot) < PACKET_AREA || slot_arena(slot) >= 0;
+}
+static int mods_model(int slot) { return gModel_aSlots[slot].model_id >= CARDS_MODEL_MOD_FIRST; }
+
+/* The most that slot `slot` draws in a frame: each polygon twice in the fade that shines through (blend mode 5). */
+static s32 drawing(int slot)
+{
+    const ModelSlot *s = &gModel_aSlots[slot];
+    s32 bytes = fight.packets[slot] ? fight.packets[slot] : UNCOUNTED;
+    if (!s->is_active || slot_arena(slot) >= 0) return 0;
+    return bytes * (s->tint.bytes[3] == 5 || s->tint.bytes[7] == 5 ? 2 : 1) + DRAW_SLACK;
+}
+
+static int shared_begin(int index, s32 *saved)
+{
+    s32 need, left = (s32)((u32)(uintptr_t)gGraphics_abPacketBuffers + (gGraphics_bPacketBufferIndex + 1u) * GRAPHICS_PACKET_BUFFER_SIZE -
+                           (u32)gGraphics_pPacketWorkCursor);
+    void *area;
+    if (index < 0 || index > 1 || !gModel_aSlots[index].is_active || !(mods_model(0) || mods_model(1))) return 0;
+    /* Its own data, not a model lent to the slot, and the frame's own buffer. */
+    if ((u32)(uintptr_t)gModel_aSlots[index].entries - PACKETS(index) >= PACKET_AREA || left < 0 || left > GRAPHICS_PACKET_BUFFER_SIZE) return 0;
+    need = drawing(index);
+    if (left >= need + (index ? 0 : drawing(1)) + FRAME_REST) return 0;
+    area_used = Memories_ModPacketsUsed();
+    if ((area = Memories_MapModPackets() ? Memories_TakeModPackets((size_t)need) : NULL) != NULL) {
+        if (!area_said) LOG(LOG_MODS, "battle slot %d: up to %d bytes of polygons with %d left in the frame: drawn in the mods' packet area", index, need, left);
+        area_said = 1;
+        area_top = Memories_ModPacketsUsed();
+        area_start = (u32)(uintptr_t)area;
+        *saved = gGraphics_pPacketWorkCursor;
+        gGraphics_pPacketWorkCursor = (s32)area_start;
+        return IN_AREA + index;
+    }
+    if (left >= need) return 0;
+    if (!left_out_said) LOG(LOG_MODS, "battle slot %d: up to %d bytes of polygons, %d left in the frame and no packet area: not drawn", index, need, left);
+    left_out_said = 1;
+    return -1;
+}
+
+/* Back to the game's buffer, and what was not taken of the area with it. */
+static void shared_end(s32 saved)
+{
+    const u32 used = area_used + ((u32)gGraphics_pPacketWorkCursor - area_start);
+    if (Memories_ModPacketsUsed() == area_top && used <= area_top) Memories_SetModPacketsUsed(used);
+    gGraphics_pPacketWorkCursor = saved;
+}
+
+/* --- a model that reaches far away ------------------------------------------ */
+
+#define DEPTHS 0x4000u                    /* all that the GTE's average gives */
+#define TABLE 0x1000u                     /* the entries of the game's table 2 */
+#define LINK 0x00FFFFFFu
+
+void BattleModels_Deep(int index, int begin)
+{
+    static u32 wide[DEPTHS];
+    static u32 *own, first; /* the game's entries, and where this drawing's packets begin */
+    GsOT *table;
+    u32 i, chain;
+    if (begin) {
+        own = NULL;
+        if (index < 0 || index > 1 || !gModel_aSlots[index].is_active || !(mods_model(0) || mods_model(1)) || !own_data(index)) return;
+        table = gGraphics_apOrderingTables[2];
+        if (!table || !table->org) return;
+        own = (u32 *)table->org;
+        first = (u32)gGraphics_pPacketWorkCursor;
+        memcpy(wide, own, TABLE * sizeof(*wide));
+        for (i = TABLE; i < DEPTHS; i++) wide[i] = LINK;
+        table->org = (GsOT_TAG *)wide;
+        return;
+    }
+    if (!own) return;
+    gGraphics_apOrderingTables[2]->org = (GsOT_TAG *)own;
+    chain = wide[TABLE - 1] & LINK; /* the furthest is drawn first */
+    for (i = TABLE; i < DEPTHS; i++) {
+        u32 at = wide[i] & LINK, *packet;
+        if (at == LINK) continue;
+        for (;;) { /* links are the low 24 bits of an address */
+            packet = (u32 *)(uintptr_t)(first + ((at - first) & LINK));
+            if ((*packet & LINK) == LINK) break;
+            at = *packet & LINK;
+        }
+        *packet = (*packet & ~LINK) | chain;
+        chain = wide[i] & LINK;
+    }
+    wide[TABLE - 1] = (wide[TABLE - 1] & ~LINK) | chain;
+    memcpy(own, wide, TABLE * sizeof(*wide));
+    own = NULL;
+}
+
+/* --- a fight that does not end ---------------------------------------------- */
+
+#define PHASE_FIRST 5                     /* the first after the models are there */
+#define PHASE_FADE_OUT 0x28               /* Model_UpdateAnimatedBattle's last steps: the fade, and the scene is over */
+#define PHASE_FRAMES 3600                 /* a minute of VBlanks */
+
+void BattleModels_Watch(void)
+{
+    const s32 phase = gModel_bPresentationPhase;
+    s32 longest = 0;
+    int slot, row;
+    if (phase != fight.phase || phase < PHASE_FIRST || phase >= PHASE_FADE_OUT || !gModel_aSlots[0].is_active ||
+        !gModel_aSlots[1].is_active || !(mods_model(0) || mods_model(1))) {
+        fight.phase = phase;
+        fight.frames = 0;
+        return;
+    }
+    fight.frames += Model_GetFrameStep();
+    for (slot = 0; slot < 2; slot++)
+        for (row = 1; row < MODEL_SLOT_ROW_COUNT; row++)
+            if (gModel_aSlots[slot].animation_duration_rows[row].max > longest) longest = gModel_aSlots[slot].animation_duration_rows[row].max;
+    if (fight.frames <= PHASE_FRAMES + 2 * longest) return; /* at its usual speed a row takes two VBlanks for a frame */
+    LOG(LOG_MODS, "a 3D battle of models %d and %d waited %d frames in phase %d (rows %d and %d): it is ended",
+        gModel_aSlots[0].model_id + 1, gModel_aSlots[1].model_id + 1, fight.frames, phase,
+        gModel_aSlots[0].active_animation_command_row, gModel_aSlots[1].active_animation_command_row);
+    gModel_bPresentationPhase = PHASE_FADE_OUT;
+    fight.frames = 0;
+}
+
+void BattleModels_FightState(struct MemoriesState *state)
+{
+    MemoriesStateField field = {&fight, sizeof(fight)};
+    if (!Memories_StateChunk(state, "mod-fight", &field, 1) && Memories_StateLoading(state)) memset(&fight, 0, sizeof(fight));
+}
+
 int BattleModels_BeginSort(int index, s32 *saved)
 {
     int k = slot_arena(index);
-    if (k < 0) return 0;
+    if (k < 0) return shared_begin(index, saved);
     if (room(k) - parsed.packets[k] < MODEL_DATA_MIN_FREE_BYTES) {
         if (!refused_draw[k]) LOG(LOG_MODS, "battle slot %d: no room left this frame for its model's packets", k);
         refused_draw[k] = 1;
@@ -296,6 +457,10 @@ void BattleModels_EndSort(int begun, s32 saved)
 {
     int k = begun - 1;
     if (begun <= 0) return;
+    if (begun >= IN_AREA) {
+        shared_end(saved);
+        return;
+    }
     textures(k, cursor[k], gGraphics_pPacketWorkCursor);
     if (!drawn[k] && gGraphics_pPacketWorkCursor > cursor[k]) {   /* once a load, when it is first seen */
         LOG(LOG_MODS, "battle slot %d: %d bytes of packets drawn in its own RAM", k, gGraphics_pPacketWorkCursor - cursor[k]);

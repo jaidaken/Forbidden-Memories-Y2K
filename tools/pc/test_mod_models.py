@@ -288,7 +288,7 @@ def main():
     assert pages["battle"] == same["battle"], "the model drawn from its own page fights differently from the disc's"
     assert blank["battle"] != same["battle"], "the model's own page is not what its polygons sample"
     assert runs["pagesload"]["again"] == pages["again"], "a save state's load did not make the model's bank again"
-    assert "use texture page 14 of row 1" in missing["log"], "a polygon on a page not given was not refused"
+    assert "is on texture page 14 of row 1" in missing["log"], "a polygon on a page not given was not refused"
     assert missing.get("data") == same["data"], "the model refused for its pages did not fight as its base"
     slot = mod["slot"]
     print(f"mod models: the mod's record stands on the field and fights in battle slot {slot} as the disc's, "

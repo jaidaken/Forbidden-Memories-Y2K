@@ -645,6 +645,11 @@ s32 tent_Model_RebaseTexturedPrimitives(
     if (--remaining_records != -1) {
         page_bias = (slot_index << 2) - 0xA;
         clut_bias = (slot_index << 4) + 0x3BD8;
+#ifdef MEMORIES_PC
+        if (primitive_kind & 0x200) {
+            BattleModels_Windows(record_count);   /* packet_size leaves the window's words out */
+        }
+#endif
         do {
             if (slot_index < 2) {
                 p = (u16 *)(primitive_record + page_word_offset);

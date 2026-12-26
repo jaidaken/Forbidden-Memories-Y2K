@@ -14,6 +14,7 @@ u32 *(*Model_GetImagePrimitiveHandler(u32 type))(GsARGUNIT *) { assert(type == 0
 int DrawSync(int mode) { assert(!mode); return 0; }
 /* What a mod's model is checked by (src/pc/cards/battle_models.h): nothing here. */
 void BattleModels_Page(unsigned authored) { (void)authored; }
+void BattleModels_Windows(int polygons) { (void)polygons; }
 int BattleModels_Image(int clut, int slot, int x, int y, int w, int h)
 { (void)clut; (void)slot; (void)x; (void)y; (void)w; (void)h; return 1; }
 static u8 *area(u32 address, size_t size) {

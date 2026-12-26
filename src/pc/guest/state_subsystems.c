@@ -354,6 +354,7 @@ void Memories_StateSubsystems(MemoriesState *state)
         windows.data = Mods_ModelWindows(&size);
         windows.size = size;
         if (Memories_StateChunk(state, "mod-models", &windows, 1)) Mods_ModelRebind();
+        BattleModels_FightState(state);
         /* A bigger model's arenas, once there is one (battle_models.c). */
         if (Mods_ModelArena(0, NULL)) BattleModels_State(state);
     }

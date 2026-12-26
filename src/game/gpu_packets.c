@@ -5,6 +5,25 @@
 #include "../psyq/libgs.h"
 #include "gpu_packets.h"
 
+#ifdef MEMORIES_PC
+/* In a fight with a mod's model an effect may stand where that is, further
+   off than anything of the disc's, and its depth is past the frame's table 2:
+   it goes behind all the rest, not into the memory there. All else is
+   linked where the game says. */
+static s32 table_entry(const GsOT *ot, s32 index)
+{
+    extern GsOT *G32 gGraphics_apOrderingTables[4];
+    extern int BattleModels_ModsFight(void);
+
+    if (index >= 1 << 12 && ot == gGraphics_apOrderingTables[2] && index >= 1 << ot->length && BattleModels_ModsFight()) {
+        return (1 << ot->length) - 1;
+    }
+    return index;
+}
+#else
+#define table_entry(ot, index) (index)
+#endif
+
 void Graphics_SubmitDrawModePacket(void *src, GsOT *ot, s32 idx, s32 flags)
 {
     u32 *s;
@@ -32,7 +51,7 @@ void Graphics_SubmitDrawModePacket(void *src, GsOT *ot, s32 idx, s32 flags)
         /* The copied primitive's colour/code word follows the tag and draw-mode words. */
         ((P_CODE *)&gGraphics_pPacketWorkCursor[2])->code |= 2;
     }
-    addPrim(&ot->org[index & 0xFFFF], gGraphics_pPacketWorkCursor);
+    addPrim(&ot->org[table_entry(ot, index & 0xFFFF)], gGraphics_pPacketWorkCursor);
     gGraphics_pPacketWorkCursor = gGraphics_pPacketWorkCursor + (len + 2);
 }
 
@@ -70,7 +89,7 @@ void Graphics_SubmitTextureWindowPacket(
     }
     gGraphics_pPacketWorkCursor[len + 2] = 0xE2000000;
     setlen(gGraphics_pPacketWorkCursor, len + 2);
-    addPrim(&ot->org[index & 0xFFFF], gGraphics_pPacketWorkCursor);
+    addPrim(&ot->org[table_entry(ot, index & 0xFFFF)], gGraphics_pPacketWorkCursor);
     gGraphics_pPacketWorkCursor = gGraphics_pPacketWorkCursor + (len + 3);
 }
 
@@ -102,6 +121,6 @@ void Graphics_SubmitMaskWritePacket(u32 *src, GsOT *ot, s32 idx, s32 flags)
         /* The copied primitive's colour/code word follows the tag, draw-mode and mask words. */
         ((P_CODE *)&gGraphics_pPacketWorkCursor[3])->code |= 2;
     }
-    addPrim(&ot->org[index & 0xFFFF], gGraphics_pPacketWorkCursor);
+    addPrim(&ot->org[table_entry(ot, index & 0xFFFF)], gGraphics_pPacketWorkCursor);
     gGraphics_pPacketWorkCursor = gGraphics_pPacketWorkCursor + (len + 4);
 }

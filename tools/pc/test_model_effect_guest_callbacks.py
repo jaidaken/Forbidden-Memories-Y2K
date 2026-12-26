@@ -31,7 +31,7 @@ def main():
         n
         for n in names
         if not n.startswith(("llvm.", "GuestRuntime_"))
-        and n not in ("Model_LockOrbitDirection", "Cards_ModelStatsIndex",
+        and n not in ("Model_LockOrbitDirection", "Cards_ModelStatsIndex", "BattleModels_Watch",
                       "printf", "sprintf")
     )
     (out / "unused.c").write_text(

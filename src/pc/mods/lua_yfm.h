@@ -42,6 +42,8 @@
 int MemoriesLuaYfm_HasState(MemoriesLua *lua);
 int MemoriesLuaYfm_PackState(MemoriesLua *lua, unsigned char *buffer, size_t size);
 int MemoriesLuaYfm_IsPacked(const unsigned char *buffer);
+/* What follows the table there, the script's models (MemoriesLuaModel_Pack): where, and how many bytes are left. */
+const unsigned char *MemoriesLuaYfm_StateModels(const unsigned char *buffer, size_t size, size_t *left);
 int MemoriesLuaYfm_UnpackState(MemoriesLua *lua, const unsigned char *buffer, size_t size);
 int MemoriesLuaYfm_Event(MemoriesLua *lua, int handler, void *event);
 /* What the script shared (yfm.share) goes: as it ends (MemoriesLua_Free). */
