@@ -4217,7 +4217,9 @@ is AI Hard Mode, 1,500 lines of C: it decides the same (`tests/pc/ai_hard_lua_te
 hand, with a coroutine and `yfm.left()`; `yfm.work` does that by itself. `examples/mods/lua-yamyi-mods` is the
 Yamyi Mods, 2,300 lines of C, in 700: it draws a box with the game's own font and primitives, puts pictures and palettes in
 its video memory, keeps a file that the player edits, and shows a table over the Library, the same pixels as the C mod's. It
-needs version 3 of the script API.
+needs version 3 of the script API. `examples/mods/lua-3d-monsters` is 3D Monsters,
+3,000 lines of C, with all its settings and the same picture: `yfm.model`, the battle held by a hook, and sounds unpacked
+from the disc a part each frame. It is long: read `lua-companion` first.
 
 ### Long work
 
