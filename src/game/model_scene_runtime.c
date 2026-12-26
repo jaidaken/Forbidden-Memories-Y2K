@@ -301,9 +301,6 @@ void Model_UpdateScene(void)
     GsSetRefView2(state);
     if (gModel_bSceneMode == 15) {
         Model_UpdateAnimatedBattle();
-#ifdef MEMORIES_PC
-        BattleModels_Watch();   /* a mod's model may keep a phase waiting for good */
-#endif
     }
     if (gModel_bSceneMode == 19) {
         Model_UpdateExodiaPresentation();

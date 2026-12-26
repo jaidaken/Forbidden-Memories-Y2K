@@ -1283,6 +1283,13 @@ void Model_UpdateAnimatedBattle(void)
         break;
     }
     Model_LockOrbitDirection(1);
+#ifdef MEMORIES_PC
+    {
+        /* a mod's model may keep a phase waiting for good (src/pc/cards/battle_models.h) */
+        extern void BattleModels_Watch(void);
+        BattleModels_Watch();
+    }
+#endif
 }
 
 /* Defined after Model_UpdateAnimatedBattle, whose "WHY?\n" trace literal
