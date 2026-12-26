@@ -5,6 +5,7 @@
 #include "lua_yfm.h"
 #include "lua_view.h"
 #include "lua_game.h"
+#include "lua_model.h"
 #include "lua_runtime.h"
 #include "pc/third_party/lua/lauxlib.h"
 #include "pc/third_party/lua/lualib.h"
@@ -18,8 +19,8 @@
 
 /* 2: yfm.on, yfm.after, yfm.state, yfm.cards, yfm.duel, yfm.game, yfm.left; 3: stop(), what on and after return, "effect",
  * yfm.menu_open, yfm.input.take, yfm.cards.notes and tag, yfm.limit, yfm.duelists.drops and deck, yfm.hud, yfm.sound.new,
- * yfm.draw.image and menu_height, yfm.share and shared, yfm.game.copy */
-#define YFM_VERSION 3
+ * yfm.draw.image and menu_height, yfm.share and shared, yfm.game.copy; 4: yfm.model */
+#define YFM_VERSION 4
 
 /* The host and the runtime, as upvalues of every function (lua_yfm.h). A script can end inside a call of its own, which then
  * still runs: it takes nothing more, as there is no one to give it back. */
@@ -650,9 +651,12 @@ static int pack_state(lua_State *L)
 {
     Packed *p = lua_touserdata(L, 1);
     push_state(L);
-    if (lua_isnil(L, -1)) return 0; /* taken away since: no table */
-    if (!lua_istable(L, -1)) return luaL_error(L, "yfm.state is a table, not a %s", luaL_typename(L, -1));
-    pack_value(L, p, -1, 0);
+    if (!lua_isnil(L, -1)) { /* taken away since: no table */
+        if (!lua_istable(L, -1)) return luaL_error(L, "yfm.state is a table, not a %s", luaL_typename(L, -1));
+        pack_value(L, p, -1, 0);
+    }
+    if (!MemoriesLuaModel_Pack(*(MemoriesLua **)lua_getextraspace(L), p->out + p->at, p->size - p->at))
+        return luaL_error(L, "yfm.state is over %d bytes with the script's models", (int)p->size);
     return 0;
 }
 
@@ -690,6 +694,14 @@ int MemoriesLuaYfm_PackState(MemoriesLua *lua, unsigned char *buffer, size_t siz
 }
 
 int MemoriesLuaYfm_IsPacked(const unsigned char *buffer) { return !memcmp(buffer, "YFMS", 4); }
+
+const unsigned char *MemoriesLuaYfm_StateModels(const unsigned char *buffer, size_t size, size_t *left)
+{
+    uint32_t length;
+    memcpy(&length, buffer + 4, sizeof(length));
+    *left = MemoriesLuaYfm_IsPacked(buffer) && length < size - STATE_HEAD ? size - STATE_HEAD - length : 0;
+    return buffer + (*left ? size - *left : 0);
+}
 
 int MemoriesLuaYfm_UnpackState(MemoriesLua *lua, const unsigned char *buffer, size_t size)
 {
@@ -1409,6 +1421,7 @@ void MemoriesLuaYfm_Install(lua_State *L, MemoriesLua *lua, const MemoriesLuaHos
     open_table(L, "cards", card_functions);
     open_table(L, "sound", sound_functions);
     open_table(L, "game", LuaGame_Functions);
+    open_table(L, "model", MemoriesLuaModel_Functions);
     lua_setglobal(L, "yfm");
     lua_settop(L, 0);
     lua_newtable(L);

@@ -103,6 +103,9 @@ typedef struct MemoriesLuaHost {
     const char *(*card_notes)(void *context, int id);
     int (*card_tag)(void *context, int id, const char *key, char *out, size_t size);
     long (*limit)(void *context, const char *name);
+    /* The model service (yfm.model, lua_model.h), NULL there until the cards are; and this script's number to it. */
+    const struct MemoriesLuaModels *const *models;
+    int owner;
     const struct MemoriesLuaView *const *view; /* what it reads of the game (lua_view.h), NULL there until the cards are built */
 } MemoriesLuaHost;
 

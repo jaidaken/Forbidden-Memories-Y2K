@@ -3767,7 +3767,7 @@ reaches the host only through `yfm`:
 
 | | |
 |---|---|
-| `yfm.version`, `yfm.api`, `yfm.id` | the Lua API's version (3, below), the game's C mod API, the mod's id |
+| `yfm.version`, `yfm.api`, `yfm.id` | the Lua API's version (4, below), the game's C mod API, the mod's id |
 | `yfm.log(fmt, ...)`, `yfm.log_enabled()` | a line in the log (`MEMORIES_LOG=mods`), as a C mod's `host->log`; the format is `string.format`'s |
 | `yfm.setting(key[, default])`, `yfm.set_setting(key, n)` | the mod's settings: what the player chose, else the `"default"` the `mod.json` declares for it (what the Mods window shows), else the script's own `default`, else 0. A C mod's `host->setting` passes over the declared one |
 | `yfm.save.read(name)`, `yfm.save.write(name, text)` | a file in the mod's own `mod-data/<id>/` folder, as `host->open_data` allows |
@@ -3779,6 +3779,7 @@ reaches the host only through `yfm`:
 | `yfm.left()` | the instructions left to the callback or handler running now, to the thousand: a long job stops in time (a coroutine that yields) and goes on in the next frame |
 | `yfm.cards`, `yfm.duel()` | the cards, and the duel as it is now, below |
 | `yfm.act` | what a script may do to the duel, below |
+| `yfm.model` | 3D models, on the field or the screen, below |
 | `yfm.duelists.count()`, `.get(id)`, `.find(name)`, `.drops(id, pool)`, `.deck(id)` | the duelists of this run, a mod's among them, below |
 | `yfm.limit(name)` | a number the game counts with this run, after every mod's `limits`, by the names `host->limit` takes: `yfm.limit("attack")` is 9999 without a mod. Another name is an error |
 | `yfm.menu_open()` | which menu of the port's is up: `"bar"` (the menu bar's), `"window"` (the Mods, Controls or editor window), `"notice"`, `"save"` (the save slots) or `"decks"` (the deck slots); of several, the one the player is in; `false` for none. For what a script shows, not for the rules: a replay has other menus open |
@@ -3817,6 +3818,7 @@ A script that needs something of a later version asks for it, `if yfm.version >=
 |---|---|
 | 2 | `yfm.on`, `yfm.after`, `yfm.state`, `yfm.cards`, `yfm.duel`, `yfm.game`, `yfm.left` and the rest of this section |
 | 3 | `stop()`; what `yfm.on` and `yfm.after` return; the event `"effect"`; `yfm.menu_open`, `yfm.limit`, `yfm.share`, `yfm.shared`, `yfm.hud.hide`, `yfm.input.take`, `yfm.cards.notes`, `yfm.cards.tag`, `yfm.duelists.drops`, `yfm.duelists.deck`, `yfm.draw.image`, `yfm.draw.menu_height`, `yfm.sound.new`, `yfm.game.copy`; `yfm.game.call` of `LoadImage`, `StoreImage`, `DrawSync` and `GsSortPoly`; `yfm.setting` gives the declared default |
+| 4 | `yfm.model` |
 
 ### Changing the rules from a script
 
@@ -3932,6 +3934,93 @@ What a script makes itself has to fit its 8 MiB while it is text: a picture of 6
 does, put together from rows with `table.concat` (which holds the rows and the whole at once), and 960 x 960 in one piece. The
 finished picture or sound is outside the 8 MiB. Its bytes count as instructions, one for 16: a callback can give
 new pixels to 512 x 512 three times, so make big ones at the top of the script.
+
+### 3D models
+
+A script draws the battle's 3D models, the disc's and those of any mod's `models`, on the duel's field or flat on the screen:
+
+```lua
+yfm.state = {}
+
+function frame()
+    if not yfm.model.field() then return end
+    if not yfm.state.dragon then yfm.state.dragon = yfm.model.load(1) end -- card 1's
+    if yfm.state.dragon then
+        yfm.model.draw(yfm.state.dragon, { stand = true, x = 0, z = 0, scale = 1200 })
+    end
+end
+
+yfm.after("damage", function(e)
+    if yfm.state.dragon and e.side == 1 then yfm.model.play(yfm.state.dragon, "attack", 100, true) end
+end)
+```
+
+`examples/mods/lua-companion` is this with settings. Models are loaded and played in `frame()` and in events, once the game
+is up (not at the top level nor in `init()`), and drawn and measured in `frame()` only; `overlay()` has nothing of `yfm.model`. A script has 12 models and 24
+pictures at once, all the mods together 24 and 48.
+
+| | |
+|---|---|
+| `yfm.model.load(card[, stance])` | the model of a card, by its number, or of a mod's [`models`](#battle-models-monsters-the-disc-does-not-have), by its name (this mod's or another's): a number, or `nil` and why. `stance` is `"attack"` (without it) or `"defense"`, each with an attack of its own. It takes some milliseconds: one a frame is best |
+| `yfm.model.free(model)` | lets go of a model, or of a picture (below) |
+| `yfm.model.field()` | whether the duel's field is what the game shows, seen across or from above: when a model on it makes sense |
+| `yfm.model.draw(model[, where])` | draws it in this frame: the pixels it covers, `left`, `top`, `right`, `bottom`, and the depth of its nearest part; `nil` when nothing of it was seen, the frame had no room for it, or the game draws nothing now |
+| `yfm.model.bounds(model[, where])` | the same numbers, and nothing drawn |
+| `yfm.model.play(model, row[, percent[, once]])` | plays a row of its animation from the start at `percent` of its own speed (100 without it, 0 holds it): `false` when it has no such row. `once` goes back to rest after it, else it repeats |
+| `yfm.model.seek(model, row, frame)`, `.speed(model, percent)`, `.frames(model, row)` | to a frame of a row at once, `false` when there is none; another speed; how many frames a row has, 0 for none |
+| `yfm.model.at(model)` | `row`, `position` and `length` in sixteenths of a frame, whether it `stopped` at an end, and which row is its attack |
+| `yfm.model.project(view, x, y, z)` | where a point is on the screen, `x` and `y`, and its depth |
+| `yfm.model.body(model[, yaw])`, `.parts(model[, where])` | the middle of its parts, `x`, `y`, `z`, and its feet, from its origin at size 4096; and a list of `{x, y, z}`, where each part is |
+| `yfm.model.settle(model)` | before drawing or measuring it a second time in a frame, below |
+| `yfm.model.sounds(model)`, `.record(model, first, sectors)` | the sounds of its rows, a list of `{row, note, when, voice}` (`when` as `position` above); and bytes of the record it came from ([The record](#the-record)), whose bank and samples they are |
+
+Rows are 1 to 9, some of them empty in some models: 1 or `"rest"`, `"attack"` for the stance's own (3 or 4), 5 to 8 the
+reactions to a blow. A row moves on once a frame, and only in frames that draw the model, however many times they do.
+
+`where` is a table, and every field may be left out:
+
+| field | |
+|---|---|
+| `view` | `"field"`: the camera of the duel's field. `"screen"`: looking straight at the picture, 0, 0 its middle, 4 units a pixel at `z` 0 |
+| `x`, `y`, `z` | the place, `y` growing down: on the field the middle of the mat is 0, 0, 0 and the player's edge is towards lower `z` |
+| `stand` | `true`: the place is under its body, at its feet. Without it the place is the model's origin, which is not in its body: a duel model is built around the point between the two duelists |
+| `yaw` | how far it is turned, 4096 a whole turn |
+| `scale`, `height` | 4096 is the size of the 3D battle; `height` is the share of it upright, also of 4096 |
+| `tint`, `blend`, `fade` | `0xRRGGBB`, `0x808080` as it is; `"half"`, `"add"`, `"subtract"` or `"quarter"` over what is behind; 0 whole to 255 gone |
+| `leave_out` | `true`: in a frame crowded with polygons it is left out, as 3D Monsters does with its own; without it the port finds room elsewhere |
+| `depth`, `nearer`, `table` | the entry of the drawing order it all goes to (lower is nearer), else its own; so many entries nearer than its own; `"scene"`, or `"face"` for among the interface: the hand, the names and the bars cover all of `"scene"`, so a model in front of them says `table = "face"` |
+
+Numbers are cut towards 0. A name that is no field is an error, so a misspelt one is found.
+
+`stand` measures the body once, the first time it is asked for: do that while the model rests. `body` and `parts` tell where the
+parts were *last drawn or measured*. Drawing takes the parts a step along, so a second `draw` or `bounds` of the same model in one
+frame is a little off the first; `yfm.model.settle(model)` between them puts the parts back. It is also for after a `play` or a `seek` of a model
+that was already drawn or measured in the frame.
+
+What a script draws leaves the game's own 3D as it was. `yfm.model.keep_view(true)`
+is for a script that takes the place of a C mod which left it otherwise (3D Monsters): what the game draws later in the frame
+finds the geometry set for the script's view.
+
+**Pictures among them.** A flat picture is drawn with the models, behind and before them by its depth:
+
+| | |
+|---|---|
+| `yfm.model.picture(w, h, texels, colors)` | one of `w` x `h` (up to 256 x 224): `texels` a text with a byte for each, row by row; `colors` 256 of two bytes, the low one first, as the PlayStation has them (five bits each of red, green and blue from the lowest; 0 is clear; the highest bit for a color that blends) |
+| `yfm.model.card_picture(card)` | a card's art: the picture, its width and its height |
+| `yfm.model.quad(picture, where)` | draws it over a rectangle of the screen: `left`, `top`, `right`, `bottom` and `depth` (`project`'s depth over 4) have to be there, `tint`, `blend`, `fade` and `table` as above. Of two at one depth the later is behind |
+
+**An attack's effects.** The beams and flashes of the model's own attack:
+
+| | |
+|---|---|
+| `yfm.model.effect(model, target)`, `yfm.model.effect(model, x, z)` | from now on they play around it as it is drawn, aimed at another model of the script's or at a place of the field: whether they do (one model of all the mods has them at a time, some have none). Start them, then `play` the `"attack"` row |
+| `yfm.model.effect_state(model)` | `{started, hit, done, frames}`: `hit` once the blow has landed; `nil` when it has none on |
+| `yfm.model.effect_end()` | ends them; some attacks change the light of the field meanwhile, which is put back. An attack may never come to `done` out of the battle it was made for: end it after so many frames |
+
+**Save states.** A script with a `yfm.state` has its models in the save state: after a load they are back before `reset()` runs, under the
+numbers they had, in the row and the place they were in, and what it loaded since is gone. So keep the numbers in `yfm.state`, as above. A script
+without one goes on with the models it has now. Effects are over after a load, and pictures belong to the run, as those of `yfm.draw` do: the script has them still
+after a load, and makes them again in a new one. Calling anything with the number of a model that is not there is an error.
 
 ### Reading the cards and the duel
 

@@ -37,6 +37,7 @@
 #include "lua_yfm.h"
 #include "lua_view.h"
 #include "lua_game.h"
+#include "lua_model.h"
 #include "pc/audio/replace.h"
 #include "pc/platform/paths.h"
 #include "pc/platform/settings.h"
@@ -7018,6 +7019,10 @@ static long script_limit_of(void *context, const char *name) { return limit_sour
 static const MemoriesLuaView *lua_view;
 static int starting_script;
 void MemoriesLuaView_Set(const MemoriesLuaView *view) { lua_view = view; }
+/* The model service's owners are numbers from 0 up: the mods' own code has the first, its script the ones after. */
+#define SCRIPT_MODELS_OWNER(i) (MODS_MAX + (i))
+static const MemoriesLuaModels *lua_models;
+void MemoriesLuaModels_Set(const MemoriesLuaModels *models) { lua_models = models; }
 
 /* What a script may take: the limit of one script, or less where the mods'
  * budget (a phone's) has less left beside the other scripts. */
@@ -7120,6 +7125,7 @@ static void game_failed(MemoriesLua *lua) { lua_ended(script_mod(lua)); }
 static void lua_close_script(int i)
 {
     LuaGame_Close(mods[i].lua);
+    MemoriesLuaModel_Close(mods[i].lua);
     script_media_free(i);
     take_pads(i, 0, 0); /* what it had taken of the player's goes back */
     take_pads(i, 1, 0);
@@ -7198,6 +7204,7 @@ static void lua_start_script(int i)
         .overlay_size = script_overlay_size, .draw_text = script_draw_text, .text_width = script_text_width,
         .area = script_area, .draw_text_px = script_draw_text_px, .text_width_px = script_text_width_px,
         .fill = script_fill, .subscribe = script_subscribe, .unsubscribe = script_unsubscribe, .view = &lua_view,
+        .models = &lua_models, .owner = SCRIPT_MODELS_OWNER(i),
         .picture_new = script_picture_new, .sound_new = script_sound_new, .pad_take = script_pad_take,
         .menu_open = script_menu_open, .menu_height = script_menu_height, .hide_hud = script_hide_hud, .card_notes = script_card_notes,
         .card_tag = script_card_tag, .limit = script_limit_of,
@@ -7253,9 +7260,31 @@ void Mods_DrawFrame(void)
             mods[i].hooks.frame();
             Mods_CallEnds(i);
         }
-        lua_call_script(i, "frame");
+        if (mods[i].lua) { /* it draws its models inside this */
+            MemoriesLua *const outer = MemoriesLuaModel_Enter(mods[i].lua);
+            lua_call_script(i, "frame");
+            MemoriesLuaModel_Leave(outer);
+        }
     }
     callback_end(CALLBACK_FRAME, started);
+}
+
+/* A state was loaded: every mod's models are the last game's, and the service lets go of all of them before any comes back, as
+ * it hands out few places. The scripts' are back, by the numbers they had, before a script hears of the load: those of the state
+ * where the script has a yfm.state in it, else those it has now. */
+static void models_reset(void)
+{
+    int i;
+    for (i = 0; i < mod_count; i++) if (mods[i].lua) MemoriesLuaModel_Keep(mods[i].lua);
+    if (Mods_ModelsForget) Mods_ModelsForget();
+    for (i = 0; i < mod_count; i++) {
+        size_t size = 0;
+        const unsigned char *from = NULL;
+        if (!mods[i].lua) continue;
+        if (mods[i].script_state) from = MemoriesLuaYfm_StateModels(mods[i].script_state, MEMORIES_LUA_STATE_SIZE, &size);
+        MemoriesLuaModel_Restore(mods[i].lua, from, size);
+    }
+    for (i = 0; i < mod_count; i++) if (mods[i].lua) MemoriesLuaModel_RestoreRest(mods[i].lua);
 }
 
 void Mods_Reset(void)
@@ -7266,7 +7295,7 @@ void Mods_Reset(void)
      * drew the canvas stays true, as no load puts the blocks here back (SESSION_HEAP_UNITS, tools/pc/build_arm64.py). */
     drawn_valid = 0;
     Mods_CallsForgotten();
-    if (Mods_ModelsForget) Mods_ModelsForget();
+    models_reset();
     for (i = 0; i < mod_count; i++) {
         if (mods[i].active && mods[i].initialized && mods[i].hooks.reset) mods[i].hooks.reset();
         /* The table of the state just loaded, before the script hears of it; as declared when the state has none. */
