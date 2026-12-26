@@ -457,9 +457,9 @@ static int longer(const Check *c, int part)
 }
 
 /* 1 when it was, 0 when it is new, -1 without room to know. */
-static int seen(Check *c, uint32_t from, uint32_t to, uint32_t row)
+static int seen(Check *c, int part, uint32_t from, uint32_t to, uint32_t row)
 {
-    const uint64_t state = ((uint64_t)from << 32 | to << 8 | row) + 1;
+    const uint64_t state = ((uint64_t)part << 48 | (uint64_t)from << 32 | to << 8 | row) + 1; /* parts may share keys, not what is found on the way */
     size_t i;
     if (c->state_count > c->state_room / 2) {
         const size_t room = c->state_room * 4;
@@ -497,7 +497,7 @@ static int later(Check *c, uint32_t from, uint32_t to, uint32_t row)
 static int plays_on(Check *c, int part, uint32_t from, uint32_t to, uint32_t row)
 {
     int known;
-    while (!(known = seen(c, from, to, row))) {
+    while (!(known = seen(c, part, from, to, row))) {
         const uint32_t *a = command(c, from), *b = command(c, to);
         /* A row begun that the part has nothing in finds it where it is, and from here on it goes by that row's jumps
          * (Model_SeekSlotAnimation, Model_SeekSlotPartAnimation). Rows 1 and 2 are begun without a look at how long they are. */

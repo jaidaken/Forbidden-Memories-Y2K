@@ -230,7 +230,16 @@ static void deep(void)
     }
     EXPECT((link & LINK) == ((u32)(uintptr_t)&tags[0xFFE] & LINK)); /* and on through the table */
     EXPECT((tags[5] & LINK) == ((u32)(uintptr_t)packets[0] & LINK) && (packets[0][0] & LINK) == ((u32)(uintptr_t)&tags[4] & LINK));
+    gModel_aSlots[0].entries = (void *)(uintptr_t)0x90000100u; /* lent: whoever draws it has a table */
+    BattleModels_Deep(0, 1);
+    EXPECT((u32 *)table.org == tags);
+    gModel_aSlots[0].entries = (void *)(uintptr_t)(PACKETS(0) + 0x1000);
+    EXPECT(BattleModels_ModsFight());
+    gModel_aSlots[0].is_active = 0;
+    EXPECT(!BattleModels_ModsFight());
+    gModel_aSlots[0].is_active = 1;
     gModel_aSlots[0].model_id = 3; /* two of the disc's: the game's own table */
+    EXPECT(!BattleModels_ModsFight());
     BattleModels_Deep(0, 1);
     EXPECT((u32 *)table.org == tags);
     BattleModels_Deep(0, 0);
@@ -253,14 +262,14 @@ static void watched(void)
     gModel_aSlots[0].model_id = CARDS_MODEL_MOD_FIRST + 7, gModel_aSlots[1].model_id = 3;
     gModel_aSlots[1].animation_duration_rows[4].max = 400;
     gModel_bPresentationPhase = 17;
-    EXPECT(steps_until_out(5000) == 2002); /* the first sees the phase; 4,000 frames of two, and one more */
+    EXPECT(steps_until_out(5000) == 2202); /* the first sees the phase; 4,400 frames of two, and one more */
     gModel_bPresentationPhase = 17; /* a phase that goes on in time, again and again */
     EXPECT(!steps_until_out(1990));
     gModel_bPresentationPhase = 18;
     EXPECT(!steps_until_out(1990));
     step = 1; /* in frames of the game's clock, not in calls */
     gModel_bPresentationPhase = 19;
-    EXPECT(steps_until_out(5000) == 4002);
+    EXPECT(steps_until_out(5000) == 4402);
     step = 2;
     for (int phase = -2; phase < PHASE_FIRST; phase++) { /* loading */
         gModel_bPresentationPhase = (s8)phase;

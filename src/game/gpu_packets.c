@@ -6,18 +6,17 @@
 #include "gpu_packets.h"
 
 #ifdef MEMORIES_PC
-/* An effect may stand where a mod's model is, further off than anything of
-   the disc's, and its depth is past the frame's table: it goes behind all
-   the rest, not into the memory there. */
+/* In a fight with a mod's model an effect may stand where that is, further
+   off than anything of the disc's, and its depth is past the frame's table 2:
+   it goes behind all the rest, not into the memory there. All else is
+   linked where the game says. */
 static s32 table_entry(const GsOT *ot, s32 index)
 {
     extern GsOT *G32 gGraphics_apOrderingTables[4];
-    s32 i;
+    extern int BattleModels_ModsFight(void);
 
-    for (i = 0; i < 4; i++) {
-        if (ot == gGraphics_apOrderingTables[i] && index >= 1 << ot->length) {
-            return (1 << ot->length) - 1;
-        }
+    if (index >= 1 << 12 && ot == gGraphics_apOrderingTables[2] && index >= 1 << ot->length && BattleModels_ModsFight()) {
+        return (1 << ot->length) - 1;
     }
     return index;
 }

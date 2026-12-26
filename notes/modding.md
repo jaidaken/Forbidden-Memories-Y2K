@@ -3956,8 +3956,8 @@ yfm.state = {}
 function frame()
     if not yfm.model.field() then return end
     local dragon = yfm.state.dragon
-    if not dragon or not yfm.model.has(dragon) then -- not loaded yet, or not back after a save state
-        dragon = yfm.model.load(1) -- card 1's; nil and why
+    if dragon == nil or dragon and not yfm.model.has(dragon) then -- not loaded yet, or not back after a save state
+        dragon = yfm.model.load(1) or false -- card 1's; false: there is none to be had, and it is not asked for each frame
         yfm.state.dragon = dragon
     end
     if dragon then

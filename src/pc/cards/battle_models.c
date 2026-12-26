@@ -304,6 +304,18 @@ int BattleModels_Check(int slot)
 static u32 area_used, area_top, area_start;
 static int area_said, left_out_said;
 
+int BattleModels_ModsFight(void)
+{
+    int slot;
+    for (slot = 0; slot < 2; slot++)
+        if (gModel_aSlots[slot].is_active && gModel_aSlots[slot].model_id >= CARDS_MODEL_MOD_FIRST) return 1;
+    return 0;
+}
+/* Its own data, a record's or a bigger model's, and not a model lent to the slot (model_service.c). */
+static int own_data(int slot)
+{
+    return (u32)(uintptr_t)gModel_aSlots[slot].entries - PACKETS(slot) < PACKET_AREA || slot_arena(slot) >= 0;
+}
 static int mods_model(int slot) { return gModel_aSlots[slot].model_id >= CARDS_MODEL_MOD_FIRST; }
 
 /* The most that slot `slot` draws in a frame: each polygon twice in the fade that shines through (blend mode 5). */
@@ -363,7 +375,7 @@ void BattleModels_Deep(int index, int begin)
     u32 i, chain;
     if (begin) {
         own = NULL;
-        if (index < 0 || index > 1 || !gModel_aSlots[index].is_active || !(mods_model(0) || mods_model(1))) return;
+        if (index < 0 || index > 1 || !gModel_aSlots[index].is_active || !(mods_model(0) || mods_model(1)) || !own_data(index)) return;
         table = gGraphics_apOrderingTables[2];
         if (!table || !table->org) return;
         own = (u32 *)table->org;
@@ -413,7 +425,7 @@ void BattleModels_Watch(void)
     for (slot = 0; slot < 2; slot++)
         for (row = 1; row < MODEL_SLOT_ROW_COUNT; row++)
             if (gModel_aSlots[slot].animation_duration_rows[row].max > longest) longest = gModel_aSlots[slot].animation_duration_rows[row].max;
-    if (fight.frames <= PHASE_FRAMES + longest) return;
+    if (fight.frames <= PHASE_FRAMES + 2 * longest) return; /* at its usual speed a row takes two VBlanks for a frame */
     LOG(LOG_MODS, "a 3D battle of models %d and %d waited %d frames in phase %d (rows %d and %d): it is ended",
         gModel_aSlots[0].model_id + 1, gModel_aSlots[1].model_id + 1, fight.frames, phase,
         gModel_aSlots[0].active_animation_command_row, gModel_aSlots[1].active_animation_command_row);

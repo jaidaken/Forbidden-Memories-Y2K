@@ -176,6 +176,18 @@ int main(int argc, char **argv)
     w[commands + 1] = 0x00040000 | (places - 3 - keys);
     w[commands + 6] = 0x01080008, w[commands + 7] = 0x01080003;
     if (check() || !strstr(why, "first key of a row")) fprintf(stderr, "a longer key over it: \"%s\"\n", why), failures++;
+    /* Two parts that share a turn with a size, which the second comes to from a key of its own, right before the places. */
+    for (int bad = 0; bad < 2; bad++) {
+        make();
+        PUT(kinds, TOP | 3, 0x03002019, 0x03002019, 0x03002119);
+        w[animated + 3] = TO(700), w[places] = 2;
+        w[first_block + 4] = TOP | 2 << 16 | 15;
+        PUT(sequence + 7, 0x04000015, 1 << 16 | 7, 0, 0xFFFF1000, 0, 0, 21);
+        PUT(700, 0x80000002, 0x00040000, bad ? 0x02040005 : 0x00040005, 0x80000001);
+        PUT(720, 0x80000001, 0x00040000 | (places - 3 - keys), 0x80010001, 0x80000015);
+        if (!bad) taken("a shared turn");
+        else if (check() || !strstr(why, "first key of a row")) fprintf(stderr, "a shared turn with a size: \"%s\"\n", why), failures++;
+    }
     /* A row that only the second of two parts has any time in: the first stays where it is, and goes by that row's jumps. */
     for (int bad = 0; bad < 2; bad++) {
         make();

@@ -34,14 +34,14 @@
  * the disc's, and nothing else looks.
  * BattleModels_Deep: around the drawing between those, with a mod's model in
  * either slot. The game sorts these slots with a step of one in a table of
- * 4096 entries, where the disc's models never reach, and what is further off
+ * 4096 entries (a model lent to the slot has a table of its own), where the disc's models never reach, and what is further off
  * would be written past it. It gets a table of all the 16384 depths there are
  * for that long, and what is behind the game's last entry goes into that one.
  * BattleModels_Insufficient: Model_HasInsufficientBufferSpace for such a
  * slot, or -1 for another. BattleModels_State: the arenas in a save state.
  * BattleModels_Watch: after Model_UpdateAnimatedBattle's step. A fight with a
  * mod's model that has been in one phase for about a minute, more by the time
- * of its longest row, goes on to the fade-out that ends every fight, as when
+ * of its longest row (two VBlanks a frame of it), goes on to the fade-out that ends every fight, as when
  * the player presses Circle in it. The phases wait for rows and for the
  * attack's code to say that they are over, which those of a model may never
  * do; the duel worked the blow out before. BattleModels_FightState: that count,
@@ -64,6 +64,7 @@ void BattleModels_Deep(int index, int begin);
 int BattleModels_Insufficient(int index, int type);
 void BattleModels_State(struct MemoriesState *state);
 void BattleModels_Watch(void);
+int BattleModels_ModsFight(void); /* a mod's model is in a slot, and active */
 void BattleModels_FightState(struct MemoriesState *state);
 
 #endif
