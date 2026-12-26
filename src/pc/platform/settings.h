@@ -82,6 +82,7 @@ typedef enum {
     SET_CAMPAIGN_DUEL_MUSIC,    /* a Free Duel plays the opponent's campaign song (free_duel/campaign_music.h) */
     SET_CARD_CLICK_EDIT,        /* a click on the big card opens the editor on it (cards_on_screen.h) */
     SET_CARD_PRECISE,           /* the big card (inspect, Mulligan, mods) is drawn at exact sub-pixel places */
+    SET_GPU_MODELS,             /* 3D models drawn by the GPU (render/gpu_model.h) */
     SET_COUNT
 } SettingId;
 
