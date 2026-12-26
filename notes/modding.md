@@ -3806,7 +3806,7 @@ The functions `init()`, `frame()`, `overlay()`, `reset()` and `stop()` are calle
 script defines them, where a C mod's callbacks are: `init` when the mod is
 applied, `frame` once a frame, `overlay` when the overlay is drawn (maybe more
 than once a frame: count in `frame`, only draw there),
-`reset` after a save state loads (the script's own values are not in the
+`reset` after a save state loads, with the game's clock held: what it loads takes no time of the game (the script's own values are not in the
 state but for `yfm.state`, below: rebuild what depends on the game there), and
 `stop` once, as the mod is turned off or the player quits the game, with all of `yfm` still there: the
 place to write a file, or to put back what `yfm.game` changed. It is not called after an error ended the
@@ -4193,7 +4193,10 @@ end)
 | `address(name)` | where it is, to compare with a pointer |
 
 The functions are those of `src/pc/mods/script_functions.inc`, about 1,300, with what each takes, and a few of the port's that
-read cards, monster effects and tables, or draw (`LoadImage`, `StoreImage`, `DrawSync`, `GsSortPoly`: to call, not to replace); the names, structures and
+read cards, monster effects and tables, work out angles as the game does (`rsin`, `rcos`, `ratan2`, 4096 a whole turn), say which card's model a card stands as
+(`Cards_ModelId`, once the cards are there: cards with the same number look the same) or whether the editor changed cards (`Cards_Refreshes`,
+another number each time), or draw
+(`LoadImage`, `StoreImage`, `DrawSync`, `GsSortPoly`: to call, not to replace); the names, structures and
 offsets are in `src/game`. The same script runs on every system. This is **experimental**, and it is less than a promise:
 
 - A wrong pointer or value can stop the game, as in a native mod. An error in the script itself ends the script with its
