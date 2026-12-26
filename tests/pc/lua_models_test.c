@@ -30,14 +30,6 @@ int Memories_DiscReadSectors(int lba, int sectors, void *out)
     memset(out, 55, 7 * SECTOR);
     return sectors;
 }
-int Mods_ModelCount(void) { return 3; }
-int Mods_Model(int i, const char **name, const struct JsonValue **base, int *mod)
-{
-    static const char *const names[] = {"one", "two", "one"};
-    (void)base, (void)mod;
-    *name = names[i];
-    return 0;
-}
 int rsin(int angle) { return angle + 1; }
 int rcos(int angle) { return angle + 2; }
 
@@ -80,9 +72,8 @@ int main(void)
     MemoriesLuaModels_Install();
     assert(models);
     /* Whose model: a card's own, an added one's, a mod's by name (the later of two), none. */
-    assert(models->find(9, NULL) == 9 && models->find(730, NULL) == 5 && models->find(800, NULL) == 0x8001 && !models->find(300, NULL) && !models->find(5000, NULL));
-    assert(models->find(0, "two") == CARDS_MODEL_MOD_FIRST + 2 && models->find(0, "one") == CARDS_MODEL_MOD_FIRST + 3 && !models->find(0, "three"));
-    assert(models->of_file(MODS_MODEL_FILE_FIRST) == CARDS_MODEL_FILE_FIRST + 1);
+    assert(models->find(9) == 9 && models->find(730) == 5 && models->find(800) == 0x8001 && !models->find(300) && !models->find(5000));
+    assert(models->of_mod(0) == CARDS_MODEL_MOD_FIRST + 1 && models->of_mod(MODS_MODEL_FILE_FIRST) == CARDS_MODEL_FILE_FIRST + 1);
     /* A card's art: the disc's record of its base with the mod's over it, or the one it has for the field. */
     assert(models->card_picture(1, 9, &w, &h) == 33 && w == 102 && h == 96 && art_seen == 55 && art_patched == 9 && sectors_read == 1000 + 8 * 7 + 722);
     assert(models->card_picture(1, 730, &w, &h) == 33 && sectors_read == 1000 + 4 * 7 + 722 && !models->card_picture(1, 5000, &w, &h));

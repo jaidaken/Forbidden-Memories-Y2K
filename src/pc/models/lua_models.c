@@ -18,19 +18,8 @@
 #define SECTOR 2048
 #define ART_SECTORS 7
 
-/* A name: a later mod's wins, as for a card's "model". */
-static int find(int card, const char *name)
-{
-    int model = 0;
-    if (!name) return Cards_HasModel(card) ? Cards_ModelId(card) : 0;
-    for (int i = 0; i < Mods_ModelCount(); i++) {
-        const char *its = NULL;
-        if (!Mods_Model(i, &its, NULL, NULL) && its && !strcmp(its, name)) model = CARDS_MODEL_MOD_FIRST + i + 1; /* one more, as Cards_ModelId */
-    }
-    return model;
-}
-
-static int of_file(int place) { return CARDS_MODEL_MOD_FIRST + place + 1; }
+static int find(int card) { return Cards_HasModel(card) ? Cards_ModelId(card) : 0; }
+static int of_mod(int place) { return CARDS_MODEL_MOD_FIRST + place + 1; }
 
 /* As 3D Monsters' "Card art" has it (mods/3d-monsters/field_art.c). */
 static int card_picture(int owner, int card, int *w, int *h)
@@ -65,7 +54,7 @@ static int cosine(int angle) { return rcos(angle); }
 void MemoriesLuaModels_Install(void)
 {
     static const MemoriesLuaModels models = {
-        find, of_file, ModelService_Load, ModelService_Picture, card_picture, ModelService_Free, ModelService_FreeOwner,
+        find, of_mod, ModelService_Load, ModelService_Picture, card_picture, ModelService_Free, ModelService_FreeOwner,
         ModelService_Save, ModelService_Restore, ModelService_Play, ModelService_Seek, ModelService_Speed, ModelService_RowFrames,
         ModelService_Animation, ModelService_Sounds, ModelService_ReadRecord, ModelService_Begin, ModelService_End,
         ModelService_Draw, ModelService_Bounds, ModelService_Settle, ModelService_Body, ModelService_Parts, ModelService_Project,

@@ -803,9 +803,15 @@ has changed since the game started fights as its `base` (as Blue-eyes
 without one), and 3D Monsters stands the base, until the next launch.
 
 A model that is broken does the same: the port looks each over the first time it is wanted (`src/pc/models/model_check.c`), and the
-log and the Mods window say what is wrong. Its places, polygons, texture pages, animation rows, sounds and work area have to lie where the game can
-follow them. What only looks or sounds wrong is taken as it is, and neither an attack's own code nor the metadata is
-looked at: a fight with a file that is wrong there may never come to its end.
+log and the Mods window say what is wrong. It is refused for what would have the game read or write past the model, or never come back: its places,
+polygons, animation rows, bank of sounds and work area have to lie where the game can follow them. What is only odd, such as polygons on a texture page that is not the
+model's or a kind of primitive that the game does not know, is taken as it is, with a line in the log (`MEMORIES_LOG=mods`). Neither an attack's own code nor the metadata is
+looked at.
+
+A 3D battle waits for its models: for row 6 (the fall) of the one that loses, for the attack's row and for its code to say that it is over. Where one of
+those never comes, a battle with a mod's model that has been in one step for about a minute goes on to the fade-out that ends every battle, and the log says in which.
+(The player may also leave any 3D battle with Circle.) The duel worked out the blow before the battle began, so its result is the same.
+A model with very many polygons is drawn from the mods' own memory when the frame's 140,000 bytes might not hold it.
 
 Like data overrides, a mod with models needs a restart. Models take their
 places in the order the mods load, so a model's place is not fixed from one
@@ -3949,14 +3955,19 @@ yfm.state = {}
 
 function frame()
     if not yfm.model.field() then return end
-    if not yfm.state.dragon then yfm.state.dragon = yfm.model.load(1) end -- card 1's
-    if yfm.state.dragon then
-        yfm.model.draw(yfm.state.dragon, { stand = true, x = 0, z = 0, scale = 1200 })
+    local dragon = yfm.state.dragon
+    if not dragon or not yfm.model.has(dragon) then -- not loaded yet, or not back after a save state
+        dragon = yfm.model.load(1) -- card 1's; nil and why
+        yfm.state.dragon = dragon
+    end
+    if dragon then
+        yfm.model.draw(dragon, { stand = true, x = 0, z = 0, scale = 1200 })
     end
 end
 
 yfm.after("damage", function(e)
-    if yfm.state.dragon and e.side == 1 then yfm.model.play(yfm.state.dragon, "attack", 100, true) end
+    local dragon = yfm.state.dragon
+    if dragon and yfm.model.has(dragon) and e.side == 1 then yfm.model.play(dragon, "attack", 100, true) end
 end)
 ```
 
@@ -3966,18 +3977,19 @@ pictures at once, all the mods together 24 and 48.
 
 | | |
 |---|---|
-| `yfm.model.load(card[, stance])` | the model of a card, by its number; of a mod's [`models`](#battle-models-monsters-the-disc-does-not-have), by its name (this mod's or another's); or of a file of the script's own mod, `"models/dragon.mrg"`, below: a number, or `nil` and why. `stance` is `"attack"` (without it) or `"defense"`, each with an attack of its own. It takes some milliseconds: one a frame is best |
+| `yfm.model.load(card[, stance])` | the model of a card, by its number; of a mod's [`models`](#battle-models-monsters-the-disc-does-not-have), by its name; or of a file of the script's own mod, `"models/dragon.mrg"`, below: a number, or `nil` and why. A name is looked for among the mod's own `models`, then its files, then the other mods' `models` (the later mod's of two); `"mod-id:dragon"` is that mod's. `stance` is `"attack"` (without it) or `"defense"`, each with an attack of its own. It takes some milliseconds, and counts as 12,000 instructions: one a frame is best |
 | `yfm.model.free(model)` | lets go of a model, or of a picture (below) |
+| `yfm.model.has(model)` | whether the script has a model, or a picture, of that number: after a load one may not have come back |
 | `yfm.model.field()` | whether the duel's field is what the game shows, seen across or from above: when a model on it makes sense |
 | `yfm.model.draw(model[, where])` | draws it in this frame: the pixels it covers, `left`, `top`, `right`, `bottom`, and the depth of its nearest part; `nil` when nothing of it was seen, the frame had no room for it, or the game draws nothing now |
 | `yfm.model.bounds(model[, where])` | the same numbers, and nothing drawn |
 | `yfm.model.play(model, row[, percent[, once]])` | plays a row of its animation from the start at `percent` of its own speed (100 without it, 0 holds it): `false` when it has no such row. `once` goes back to rest after it, else it repeats |
-| `yfm.model.seek(model, row, frame)`, `.speed(model, percent)`, `.frames(model, row)` | to a frame of a row at once, `false` when there is none; another speed; how many frames a row has, 0 for none |
-| `yfm.model.at(model)` | `row`, `position` and `length` in sixteenths of a frame, whether it `stopped` at an end, and which row is its attack |
-| `yfm.model.project(view, x, y, z)` | where a point is on the screen, `x` and `y`, and its depth |
+| `yfm.model.seek(model, row, frame)`, `.speed(model, percent)`, `.frames(model, row)` | to a frame of a row at once (the start of it: a fraction is cut), `false` when there is none; another speed; how many frames a row has, 0 for none |
+| `yfm.model.at(model)` | `row`, `position` and `length` in frames, with fractions, whether it `stopped` at an end, and which row is its attack |
+| `yfm.model.project(view, x, y, z)` | where a point is on the screen, `x` and `y`, and its depth, in the unit that `depth` below is given in. `nil` while the game has no camera for that view |
 | `yfm.model.body(model[, yaw])`, `.parts(model[, where])` | the middle of its parts, `x`, `y`, `z`, and its feet, from its origin at size 4096; and a list of `{x, y, z}`, where each part is |
 | `yfm.model.settle(model)` | before drawing or measuring it a second time in a frame, below |
-| `yfm.model.sounds(model)`, `.record(model, first, sectors)` | the sounds of its rows, a list of `{row, note, when, voice}` (`when` as `position` above); and bytes of the record it came from ([The record](#the-record)), whose bank and samples they are |
+| `yfm.model.sounds(model)`, `.record(model, first, sectors)` | the sounds of its rows, a list of `{row, note, when, voice}` (`when` as `position` above); and bytes of the record it came from ([The record](#the-record)), whose bank and samples they are; each call counts as 35,000 instructions |
 
 Rows are 1 to 9, some of them empty in some models: 1 or `"rest"`, `"attack"` for the stance's own (3 or 4), 5 to 8 the
 reactions to a blow. A row moves on once a frame, and only in frames that draw the model, however many times they do.
@@ -3996,6 +4008,7 @@ reactions to a blow. A row moves on once a frame, and only in frames that draw t
 | `depth`, `nearer`, `table` | the entry of the drawing order it all goes to (lower is nearer), else its own; so many entries nearer than its own; `"scene"`, or `"face"` for among the interface: the hand, the names and the bars cover all of `"scene"`, so a model in front of them says `table = "face"` |
 
 Numbers are cut towards 0. A name that is no field is an error, so a misspelt one is found.
+Every depth is in the same unit, an entry of the drawing order: what `project` or `draw` gives can be handed on as it is.
 
 `stand` measures the body once, the first time it is asked for: do that while the model rests. `body` and `parts` tell where the
 parts were *last drawn or measured*. Drawing takes the parts a step along, so a second `draw` or `bounds` of the same model in one
@@ -4006,11 +4019,14 @@ What a script draws leaves the game's own 3D as it was. `yfm.model.keep_view(tru
 is for a script that takes the place of a C mod which left it otherwise (3D Monsters): what the game draws later in the frame
 finds the geometry set for the script's view.
 
-**A model from a file.** The file is one [record](#the-record), of at most 276 sectors, and needs no entry in mod.json: a `models` name that is the
+**A model from a file.** The file is one [record](#the-record), of at most 276 sectors, and needs no entry in mod.json: a name of the mod's own `models` that is the
 same comes first. It is looked over before the game sees it, and `load` says what is wrong with one that is broken. All of `yfm.model` works on it
-but `effect`, which is `false`: an attack's code in a file cannot be looked over. The scripts have 64 such files at once, with names of up to 63
-letters. A file that changes while the game runs has to be loaded again; one in a save state is read again after the load, and if it is
-gone or broken by then its model is not there.
+but `effect`, which is `false`: an attack's code in a file cannot be looked over. Its name has up to 63 letters. A file that changes while the game runs has to be loaded again; one in a save state is read again after the load, and if it is
+gone or broken by then its model is not there (`has`). A replay does not know the file: played with another one it may part from what was
+recorded. The log (`MEMORIES_LOG=mods`) has the hash of each that is loaded.
+
+A name whose model cannot be had (broken, changed since the start, or [bigger than a record](#bigger-models), which only a battle draws) is `nil` and why; the battle and a card's
+number take its base then.
 
 **Pictures among them.** A flat picture is drawn with the models, behind and before them by its depth:
 
@@ -4018,7 +4034,7 @@ gone or broken by then its model is not there.
 |---|---|
 | `yfm.model.picture(w, h, texels, colors)` | one of `w` x `h` (up to 256 x 224): `texels` a text with a byte for each, row by row; `colors` 256 of two bytes, the low one first, as the PlayStation has them (five bits each of red, green and blue from the lowest; 0 is clear; the highest bit for a color that blends) |
 | `yfm.model.card_picture(card)` | a card's art: the picture, its width and its height |
-| `yfm.model.quad(picture, where)` | draws it over a rectangle of the screen: `left`, `top`, `right`, `bottom` and `depth` (`project`'s depth over 4) have to be there, `tint`, `blend`, `fade` and `table` as above. Of two at one depth the later is behind |
+| `yfm.model.quad(picture, where)` | draws it over a rectangle of the screen: `left`, `top`, `right`, `bottom` (past the screen's edges, too) and `depth` (as `project` and `draw` tell it) have to be there, `tint`, `blend`, `fade` and `table` as above. Of two at one depth the later is behind |
 
 **An attack's effects.** The beams and flashes of the model's own attack:
 
@@ -4030,7 +4046,7 @@ gone or broken by then its model is not there.
 
 **Save states.** A script with a `yfm.state` has its models in the save state: after a load they are back before `reset()` runs, under the
 numbers they had, in the row and the place they were in, and what it loaded since is gone. So keep the numbers in `yfm.state`, as above. A script
-without one goes on with the models it has now. Effects are over after a load, and pictures belong to the run, as those of `yfm.draw` do: the script has them still
+without one goes on with the models it has now. Effects are over after a load, and pictures belong to the run, as those of `yfm.draw` do (keep their numbers in a `local`, not in `yfm.state`): the script has them still
 after a load, and makes them again in a new one. Calling anything with the number of a model that is not there is an error.
 
 ### Reading the cards and the duel

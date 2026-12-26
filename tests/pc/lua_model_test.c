@@ -24,6 +24,7 @@ static int open_owner = -1, open_view, open_restore, passes;
 static ModelPose posed;    /* the last drawn or measured */
 static ModelQuad quad_seen;
 static char calls[4096];   /* a letter for each call, as the tests read them */
+static int reads, body_inside; /* as from_inside, of its_body */
 static int from_inside; /* the drawing runs something of the game's that calls a script */
 static int body_of[4] = {-101, 77, 250, 0}, no_frame, unreadable, nested, effect_on, effect_target, effect_x, effect_z;
 
@@ -35,8 +36,8 @@ static void call(char letter)
 static int entry(int owner, int handle) { return ModelHandles_Entry(&pool, owner, handle); }
 static int row_length(int row) { return row == 9 ? 0 : 8 * row; } /* in frames; it has no row 9 */
 
-static int its_find(int card, const char *name) { return name ? !strcmp(name, "own") ? 0x8001 : 0 : card < 723 ? card : 0; }
-static int its_of_file(int place) { return 0x8001 + place; }
+static int its_find(int card) { return card < 723 ? card : 0; }
+static int its_of_mod(int place) { return 0x8001 + place; }
 static int its_load(int owner, int model, int stance)
 {
     const int handle = unreadable || model < 1 ? 0 : ModelHandles_Take(&pool, owner, 0);
@@ -156,6 +157,7 @@ static int its_sounds(int owner, int handle, ModelSound *out, int most)
 }
 static int its_read_record(int owner, int handle, int first, int sectors, void *out)
 {
+    reads++;
     assert(entry(owner, handle) >= 0 && first >= 0 && sectors > 0 && first + sectors <= 276);
     memset(out, first, (size_t)sectors * 2048);
     return sectors;
@@ -221,6 +223,8 @@ static int its_body(int owner, int handle, int yaw, ModelBody *out)
 {
     assert(entry(owner, handle) >= 0 && open_owner == owner && yaw >= 0 && yaw < 4096);
     call('Y');
+    if (body_inside) Mods_DamageLife(1, 8000, body_inside, 0);
+    assert(entry(owner, handle) >= 0);
     *out = (ModelBody){body_of[0], -5, body_of[2], body_of[1], 2};
     return 1;
 }
@@ -242,7 +246,7 @@ static int its_draw_picture(int owner, int handle, const ModelQuad *q)
 {
     assert(ModelHandles_Entry(&picture_pool, owner, handle) >= 0 && open_owner == owner);
     assert(q->tint <= 0xFFFFFF && q->blend >= 0 && q->blend <= 4 && q->fade >= 0 && q->fade <= 255 && q->table >= 0 && q->table <= 3);
-    assert(q->depth >= 0 && q->depth <= 0xFFFF && abs(q->left) <= 1024 && abs(q->right) <= 1024 && abs(q->top) <= 1024 && abs(q->bottom) <= 1024);
+    assert(q->depth >= 0 && q->depth <= 0xFFFF && q->left == (int16_t)q->left && q->right == (int16_t)q->right && q->top == (int16_t)q->top && q->bottom == (int16_t)q->bottom);
     call('Q');
     quad_seen = *q;
     return 1;
@@ -267,7 +271,7 @@ static int its_field(void) { return !no_frame; }
 static int its_sine(int a) { return a == 1024 ? 4096 : a == 3072 ? -4096 : a == 512 ? 2896 : 0; }
 static int its_cosine(int a) { return a == 0 ? 4096 : a == 2048 ? -4096 : a == 512 ? 2896 : 0; }
 static const MemoriesLuaModels service = {
-    its_find, its_of_file, its_load, its_picture, its_card_picture, its_free, its_free_owner, its_save, its_restore, its_play,
+    its_find, its_of_mod, its_load, its_picture, its_card_picture, its_free, its_free_owner, its_save, its_restore, its_play,
     its_seek, its_speed, its_row_frames, its_animation, its_sounds, its_read_record, its_begin, its_end, its_draw,
     its_bounds, its_settle, its_body, its_parts, its_project, its_draw_picture, its_effect, its_effect_state,
     its_effect_end, its_lent, its_field, its_sine, its_cosine};
@@ -376,7 +380,7 @@ static void places(void)
 {
     in_frame("local l, t, r, b, near = M.draw(m, {x = -1.9, y = 2, z = 1000000, yaw = -1024, scale = 0, height = 32767, tint = 0x102030,\n"
              " blend = 'subtract', fade = 255, table = 'face', depth = 65535, nearer = 4, view = 'screen', leave_out = true})\n"
-             "assert(l == 10 and t == 20 and r == 30 and b == 45 and near == 800)");
+             "assert(l == 10 and t == 20 and r == 30 and b == 45 and near == 200)");
     assert(posed.x == -1 && posed.y == 2 && posed.z == 1000000 && posed.yaw == 3072 && posed.scale == 0 && posed.height == 32767);
     assert(posed.tint == 0x102030 && posed.blend == MODEL_BLEND_SUBTRACT && posed.fade == 255 && posed.table == MODEL_TABLE_FACE);
     assert(posed.depth == 65535 && posed.nearer == 4 && posed.leave_out == 1 && posed.view == MODEL_VIEW_SCREEN);
@@ -386,7 +390,7 @@ static void places(void)
     in_frame("assert(M.draw(m, {x = 9999}) == nil)\n"
              "local bad = {{x = 0/0}, {x = 1/0}, {x = -1/0}, {x = 1000001}, {x = 1e300}, {x = math.mininteger}, {x = '1'}, {x = true}, {y = {}},\n"
              " {scale = -1}, {scale = 65536}, {height = 32768}, {height = -1}, {tint = -1}, {tint = 0x1000000}, {fade = 256}, {fade = -1}, {blend = 2},\n"
-             " {blend = 'added'}, {table = 4}, {table = -1}, {table = 'sky'}, {depth = -1}, {depth = 65536}, {nearer = 1 << 40}, {view = 'side'},\n"
+             " {blend = 'added'}, {table = 4}, {table = -1}, {table = 'sky'}, {table = 1}, {depth = -1}, {depth = 65536}, {nearer = 1 << 40}, {view = 'side'},\n"
              " {view = 0}, {yaw = 0/0}, {colour = 1}, {1, 2, 3}, {[true] = 1}, 5, 'x', {left = 1}}\n"
              "for i, w in ipairs(bad) do for _, f in ipairs{M.draw, M.bounds, M.parts} do no(f, m, w) end end\n"
              "assert(no(M.draw, m, {colour = 1}):find('no \"colour\"') and no(M.draw, m, {x = 0/0}):find('\"x\" is %-1000000 to 1000000'))\n"
@@ -424,31 +428,41 @@ static void standing(void)
 /* The rest of what it gives, and the pictures. */
 static void answers(void)
 {
-    in_frame("local row, at, length, stopped, attack = M.at(m) assert(row == 1 and at == 0 and length == 128 and stopped == false and attack == 3)\n"
-             "assert(M.play(m, 2, 50) and M.at(m) == 2 and not M.play(m, 9) and M.seek(m, 2, 16) and not M.seek(m, 2, 17) and M.frames(m, 9) == 0)\n"
+    in_frame("local row, at, length, stopped, attack = M.at(m) assert(row == 1 and at == 0 and length == 8 and stopped == false and attack == 3)\n"
+             "assert(M.play(m, 2, 50) and M.at(m) == 2 and not M.play(m, 9) and M.seek(m, 2, 16) and not M.seek(m, 2, 17) and select(2, M.at(m)) == 16 and M.seek(m, 2, 5.75) and select(2, M.at(m)) == 5 and M.frames(m, 9) == 0)\n"
              "local x, y, z, feet = M.body(m, 4096) assert(x == -101 and y == -5 and z == 250 and feet == 77)\n"
-             "local sx, sy, d = M.project('screen', 5, -6, 7) assert(sx == 165 and sy == 114 and d == 7)\n"
-             "local s = M.sounds(m) assert(#s == 2 and s[1].row == 3 and s[1].note == 60 and s[1].when == 40 and not s[1].voice and s[2].voice)\n"
+             "local sx, sy, d = M.project('screen', 5, -6, 7) assert(sx == 165 and sy == 114 and d == 1.75)\n"
+             "local s = M.sounds(m) assert(#s == 2 and s[1].row == 3 and s[1].note == 60 and s[1].when == 2.5 and not s[1].voice and s[2].voice)\n"
              "local r = M.record(m, 7, 2) assert(#r == 4096 and r:byte() == 7 and r:byte(-1) == 7 and #M.record(m, 0, 276) == 565248)\n"
              "assert(M.effect(m, -30, 40) and M.effect_state(m).started and M.effect_state(m).frames == 33) M.effect_end() assert(M.effect_state(m) == nil)\n"
-             "assert(M.load('own') == 2 and select(2, M.load('other')):find('no file other') and select(2, M.load(5000)):find('no model'))\n"
+             "assert(M.load('own') == 2 and select(2, M.load('other')):find('no model other') and select(2, M.load(5000)):find('no model'))\n"
              "assert(M.effect(m, 2))");
-    assert(held[0].speed == 4 && held[1].model == 0x8001 && effect_target == 2 && !effect_x);
+    assert(held[0].speed == 4 && held[1].model == 0x8001 + 3 && effect_target == 2 && !effect_x);
     in_frame("local colors = {} for i = 1, 256 do colors[i] = string.pack('<I2', i == 256 and 0x8001 or 0x1234) end colors = table.concat(colors)\n"
              "local p = M.picture(3, 2, 'abcdef', colors) assert(p == 33)\n"
              "local q, w, h = M.card_picture(9) assert(q == 34 and w == 102 and h == 96 and M.card_picture(5000) == nil)\n"
-             "M.quad(p, {left = -10, top = 0, right = 20, bottom = 30, depth = 100, tint = 1, blend = 'add', fade = 9, table = 1})\n"
-             "for _, w in ipairs{{left = 1, top = 1, right = 1, depth = 1}, {left = 1, top = 1, right = 1, bottom = 1}, {left = 2000, top = 1, right = 1, bottom = 1, depth = 1},\n"
+             "M.quad(p, {left = -10, top = 0, right = 20, bottom = 30, depth = 100, tint = 1, blend = 'add', fade = 9, table = 'face'})\n"
+             "for _, w in ipairs{{left = 1, top = 1, right = 1, depth = 1}, {left = 1, top = 1, right = 1, bottom = 1}, {left = 32768, top = 1, right = 1, bottom = 1, depth = 1}, {left = 1, top = -32769, right = 1, bottom = 1, depth = 1},\n"
              " {left = 1, top = 1, right = 1, bottom = 1, depth = 1, x = 1}, {}} do no(M.quad, p, w) end\n"
              "no(M.quad, m, {}) no(M.draw, p) no(M.quad, 35, {left = 1, top = 1, right = 1, bottom = 1, depth = 1}) no(M.quad, p)\n"
              "for _, a in ipairs{{0, 2, '', colors}, {257, 1, ('x'):rep(257), colors}, {1, 225, ('x'):rep(225), colors}, {3, 2, 'abcde', colors}, {3, 2, 'abcdefg', colors},\n"
              " {3, 2, 'abcdef', 'x'}, {3, 2, 'abcdef'}, {3, 0/0, 'abcdef', colors}} do no(M.picture, table.unpack(a)) end\n"
              "M.free(p) no(M.free, p) assert(M.picture(256, 224, ('x'):rep(57344), colors) == 33)");
     assert(quad_seen.left == -10 && quad_seen.right == 20 && quad_seen.bottom == 30 && quad_seen.depth == 100 && quad_seen.tint == 1);
-    assert(quad_seen.blend == MODEL_BLEND_ADD && quad_seen.fade == 9 && quad_seen.table == 1);
+    assert(quad_seen.blend == MODEL_BLEND_ADD && quad_seen.fade == 9 && quad_seen.table == MODEL_TABLE_FACE);
     assert(pictures[1].first == 9 && pictures[0].w == 256);
     in_frame("local colors = ('\\1\\2'):rep(256) assert(M.picture(3, 2, 'abcdef', colors) == 33)");
     assert(pictures[0].first == 'a' && pictures[0].last == 'f' && pictures[0].colors == 0x02010201);
+    /* Past the screen's edges, as far as a corner goes. */
+    in_frame("local p = M.card_picture(9) M.quad(p, {left = -32768, top = -1500, right = 32767, bottom = 1500, depth = 1}) M.free(p)");
+    assert(quad_seen.left == -32768 && quad_seen.top == -1500 && quad_seen.right == 32767 && quad_seen.bottom == 1500);
+    /* Whether a number is still one. */
+    in_frame("local p = M.card_picture(9) assert(M.has(m) and M.has(p) and not M.has(2) and not M.has(p + 1))\n"
+             "for _, n in ipairs{0, -1, 13, 32, 57, 1 << 30, -(1 << 30)} do assert(M.has(n) == false) end no(M.has, 0/0) no(M.has, 'x') no(M.has)\n"
+             "M.free(m) M.free(p) assert(not M.has(m) and not M.has(p))");
+    /* A depth goes from one call into another. */
+    in_frame("local p = M.card_picture(9) M.quad(p, {left = 0, top = 0, right = 9, bottom = 9, depth = select(3, M.project('screen', 0, 0, 402))}) M.free(p)");
+    assert(quad_seen.depth == 100);
     /* As many as there are, and no more; a place given back is used again. */
     in_frame("for i = 2, 12 do assert(M.load(i) == i) end local none, why = M.load(5) assert(not none and why:find('12'))\n"
              "M.free(4) no(M.draw, 4) assert(M.load(9) == 4)");
@@ -471,6 +485,13 @@ static void budget(void)
     calls[0] = '\0';
     frames(1);
     assert(Mods_Failed(find("one")) && strlen(calls) < 100);
+    script("local M = yfm.model function frame() for i = 1, 12 do assert(M.load(i)) end end"); /* all it can have, in one */
+    frames(1);
+    well();
+    script("function frame() local m = yfm.model.load(5) while true do pcall(yfm.model.record, m, 275, 1) end end");
+    reads = 0;
+    frames(1);
+    assert(Mods_Failed(find("one")) && reads > 2 && reads < 8);
 }
 
 /* All of it goes back however the script ends, and another's stays. */
@@ -526,6 +547,15 @@ static void inside_a_call(void)
     frames(1);
     from_inside = 0;
     assert(Mods_Failed(one) && !strcmp(calls, "(D)O") && open_owner < 0 && !ModelHandles_Held(&pool, SCRIPT_OWNER(one)));
+    /* The same out of what only measures: the place that body works in is the game's own as soon as the pass is over. */
+    script("local M, m = yfm.model function frame() m = m or M.load(5) M.draw(m) if bodies then M.body(m) end bodies = true end\n"
+           "yfm.on('damage', function(e) if e.amount == 2 then error('in there') end end)");
+    frames(1);
+    body_inside = 2;
+    calls[0] = '\0';
+    frames(1);
+    body_inside = 0;
+    assert(Mods_Failed(one) && !strcmp(calls, "(DY)O") && open_owner < 0 && !ModelHandles_Held(&pool, SCRIPT_OWNER(one)));
     script("function frame() if not m then m = yfm.model.load(5) assert(m == 1) end end\n"
            "yfm.on('damage', function(e) local ok, why = pcall(yfm.model.free, m) assert(ok or why:find('middle'), why) freed = ok end) yfm.on('turn', function() assert(not freed) end)");
     frames(2);
@@ -648,7 +678,7 @@ static void states(void)
     well();
 
     /* A model the script did not have as the state was made is gone, and is said to be. */
-    script("yfm.state = {} local M, c = yfm.model function reset() ok, why = pcall(M.at, c) assert(not ok and why:find('yfm.state'), why) assert(M.at(1)) M.free(1) end\n"
+    script("yfm.state = {} local M, c = yfm.model function reset() ok, why = pcall(M.at, c) assert(not ok and why:find('yfm.state'), why) assert(not M.has(c) and M.has(1) and M.at(1)) M.free(1) end\n"
            "function frame() if not yfm.state.a then yfm.state.a = M.load(5) elseif late and not c then c = M.load(6) end end\nyfm.on('damage', function() late = true end)");
     frames(1);
     save_state();
@@ -711,9 +741,23 @@ static void files(void)
     write_text("mods/one/models/b.mrg", "good, the second");
     write_text("mods/one/bad.mrg", "bad");
     write_text("mods/two/two.mrg", "good, but another's");
+    /* Names: the script's own first, then its file, then another's, the later mod's of two. */
+    in_frame("assert(M.load('own') == 2 and M.load('others:own') == 3) yfm.share('names', 1)");
+    assert(held[1].model == 0x8001 + 3 && held[2].model == 0x8001);
+    Mods_TurnBegan(0);
+    assert(!Mods_Failed(find("others")) && ModelHandles_Held(&pool, SCRIPT_OWNER(find("others"))) == 6);
+    {
+        static const int expected[6] = {0x8001, 0x8001 + 3, 0x8001 + 4, 0x8001 + MODS_MODEL_FILE_FIRST, 0x8001 + 2, 0x8001};
+        int k = 0;
+        for (int i = 0; i < MODEL_SERVICE_MODELS; i++)
+            if (pool.holder[i] == SCRIPT_OWNER(find("others")) + 1) assert(held[i].model == expected[k++]);
+        its_free_owner(SCRIPT_OWNER(find("others")));
+        Mods_ModelFileDone(MODS_MODEL_FILE_FIRST);
+    }
+    looked_over = 0;
     in_frame("local a, b, c = M.load('models/a.mrg'), M.load('models/b.mrg', 'defense'), M.load('models/a.mrg') assert(a == 2 and b == 3 and c == 4)\n"
              "local function why(...) local none, w = M.load(...) assert(none == nil) return w end\n"
-             "assert(why('bad.mrg') == 'not good' and why('none.mrg'):find('no file none.mrg') and why('../two/two.mrg'):find('outside') and why(('x'):rep(64)):find('63'))\n"
+             "assert(why('bad.mrg') == 'not good' and why('none.mrg'):find('no model none.mrg') and why('../two/two.mrg'):find('no such file') and why(('x'):rep(64)):find('63'))\n"
              "for _, f in ipairs{'', 'models', '/etc/passwd', 'models/../../two/two.mrg', '..\\\\two\\\\two.mrg', 'C:/x.mrg'} do assert(why(f), f) end\n"
              "assert(M.effect(a, m) == false and M.effect(m, a) and M.load('own') == 5)\n"
              "M.play(a, 2)");
@@ -736,18 +780,21 @@ static void files(void)
     well();
     {
         static unsigned char sector[2048];
-        assert(Mods_ModelRead(Mods_ModelSector(MODS_MODEL_FILE_FIRST), 1, sector) == 1 && !strcmp((char *)sector, "good, the seconD"));
+        assert(Mods_ModelRead(Mods_ModelSector(MODS_MODEL_FILE_FIRST + 1), 1, sector) == 1 && !strcmp((char *)sector, "good, the seconD"));
+        assert(!Mods_ModelRead(Mods_ModelSector(MODS_MODEL_FILE_FIRST), 1, sector)); /* the model that was loaded from the old one */
     }
     /* A state, and a new process that asks for its files in another order. */
     script("yfm.state = {} local M = yfm.model function frame() local s = yfm.state if not s.b then s.b, s.a = M.load('models/b.mrg'), M.load('models/a.mrg') end M.draw(s.a) M.draw(s.b) end");
     frames(1);
     save_state();
+    script_of_mod("two", "local m function frame() m = m or yfm.model.load('two.mrg') end");
     script("yfm.state = {} local M = yfm.model assert(true) function frame() local s = yfm.state if not s.a then M.load('models/a.mrg') s.a = 1 end end\n"
            "function reset() local s = yfm.state assert(M.at(s.a) == 1 and M.at(s.b) == 1 and s.b == 1 and s.a == 2 and not M.effect(s.a, s.b)) end");
     frames(1);
     load_state();
     well();
-    assert(held[0].model == 0x8001 + MODS_MODEL_FILE_FIRST + 1 && held[1].model == 0x8001 + MODS_MODEL_FILE_FIRST);
+    assert(held[0].model == 0x8001 + MODS_MODEL_FILE_FIRST && held[1].model == 0x8001 + MODS_MODEL_FILE_FIRST + 2); /* the one between is the other script's */
+    script_of_mod("two", "");
     /* The file broken since: its model is not there, and nothing else goes wrong. */
     write_text("mods/one/models/b.mrg", "broken");
     script("yfm.state = {} function reset() assert(not pcall(yfm.model.at, yfm.state.b) and yfm.model.at(yfm.state.a) == 1) end");
@@ -758,10 +805,15 @@ static void files(void)
         char name[64];
         for (int i = 0; i < 65; i++) snprintf(name, sizeof(name), "mods/one/models/%d", i), write_text(name, "good");
     }
-    script("local M, i = yfm.model, 0 function frame() for _ = 1, 16 do if i < 64 then local n, why = M.load('models/' .. i) assert(n, why) M.free(n) i = i + 1 end end\n"
-           "if i == 64 then local none, why = M.load('models/64') assert(not none and why:find('64 files'), why) assert(M.load('models/63')) M.free(1) end end");
-    frames(6);
+    {   /* a name that is too long for a save state is no file's */
+        char name[128];
+        snprintf(name, sizeof(name), "mods/one/%064d", 7), write_text(name, "good");
+    }
+    script("local M, i = yfm.model, 0 function frame() for _ = 1, 12 do if i < 65 then local n, why = M.load('models/' .. i) assert(n == 1, why) M.free(n) i = i + 1 end end\n"
+           "if i == 65 then local a, b = M.load('models/63'), M.load('models/63') M.free(a) assert(b and not M.load(('0'):rep(63) .. '7')) i = 66 end end");
+    frames(8);
     well();
+    assert(Mods_ModelSector(MODS_MODEL_FILE_FIRST) > 0); /* one still has it */
     script("");
     Mods_SetModelCheck(NULL);
 }
@@ -848,6 +900,19 @@ int main(void)
     make_dir("mods/two");
     write_text("mods/one/mod.json", "{ \"id\": \"one\", \"enabled\": true, \"script\": \"main.lua\" }");
     write_text("mods/two/mod.json", "{ \"id\": \"two\", \"enabled\": true, \"script\": \"main.lua\" }");
+    /* Two with "models", which cannot be turned off and on while the game runs: one asks for some, on a turn. */
+    make_dir("mods/others"), make_dir("mods/zlater");
+    write_text("mods/others/mod.json", "{ \"id\": \"others\", \"enabled\": true, \"script\": \"main.lua\", \"models\": [{\"name\": \"own\", \"file\": \"good.mrg\"},"
+               "{\"name\": \"broken\", \"file\": \"bad.mrg\"}, {\"name\": \"file.mrg\", \"file\": \"good.mrg\"}] }");
+    write_text("mods/zlater/mod.json", "{ \"id\": \"zlater\", \"enabled\": true, \"models\": [{\"name\": \"own\", \"file\": \"good.mrg\"},"
+               "{\"name\": \"hers\", \"file\": \"good.mrg\"}, {\"name\": \"other.mrg\", \"file\": \"good.mrg\"}] }");
+    write_text("mods/others/good.mrg", "good"), write_text("mods/others/bad.mrg", "bad"), write_text("mods/zlater/good.mrg", "good");
+    write_text("mods/others/other.mrg", "good, a file"), write_text("mods/others/file.mrg", "good, a file");
+    write_text("mods/others/main.lua",
+               "local M, asked = yfm.model yfm.on('turn', function() if asked or not yfm.shared('one:names') then return end asked = true\n"
+               "for i, name in ipairs{'own', 'zlater:own', 'hers', 'other.mrg', 'file.mrg', 'others:own'} do assert(M.load(name) == i, name) end\n"
+               "local none, why = M.load('broken') assert(not none and why == 'not good', why) none, why = M.load('others:broken') assert(not none and why == 'not good', why)\n"
+               "none, why = M.load('one:own') assert(not none and why:find('that mod has no model'), why) none, why = M.load('nobody:own') assert(not none and why:find('that mod'), why) end)");
     write_text("mods/one/main.lua", "");
     write_text("mods/two/main.lua", "");
     Mods_Load();

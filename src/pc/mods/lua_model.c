@@ -1,6 +1,7 @@
 /* yfm.model: lua_model.h. Every number a script gives is checked here, before the service or the game sees it. */
 #include "lua_model.h"
 #include "pc/third_party/lua/lua.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -14,7 +15,7 @@
 #define FILE_NAME 64
 #define PLACE_MOST 1000000 /* a coordinate, either way */
 /* What the calls count as against the script's instructions, which do not see the time they take. */
-#define COST_LOAD 5000
+#define COST_LOAD 12000 /* so all of a script's models can be loaded in one callback, and not many more */
 #define COST_DRAW 300
 
 typedef struct {
@@ -23,7 +24,8 @@ typedef struct {
     /* A row played once: the service goes on with it as one that repeats once a state is loaded, so its end is seen to here
      * then (`resumed`). `begun`: it was in that row in some frame. */
     int once, percent, begun, resumed;
-    char file[FILE_NAME]; /* the mod's own it came from, "" for a card's or one of "models" */
+    char file[FILE_NAME]; /* the mod's own it came from, "" for a card's or one of "models"... */
+    int place;            /* ...and where it is among them, to give back */
 } Model;
 
 typedef struct {
@@ -218,7 +220,7 @@ static int table_at(lua_State *L, int index)
         if (!strcmp(lua_tostring(L, index), "scene")) return MODEL_TABLE_SCENE;
         if (!strcmp(lua_tostring(L, index), "face")) return MODEL_TABLE_FACE;
     }
-    return whole_at(L, index, "table", 0, 3);
+    return luaL_error(L, "a table is \"scene\" or \"face\"");
 }
 
 /* The fields a place on the screen and one in the scene share, with their value on top; 0 for another. */
@@ -238,6 +240,9 @@ static const char *key_of(lua_State *L)
     if (lua_type(L, -2) != LUA_TSTRING) luaL_error(L, "a place is a table with names, as {x = 0, z = 200}");
     return lua_tostring(L, -2);
 }
+
+/* A depth in the unit that `depth` is given in, entries of the drawing order: the service has four to one. */
+static void push_depth(lua_State *L, int depth) { lua_pushnumber(L, (lua_Number)depth / 4); }
 
 /* A model's place, as a script says it; whether it asked for it to stand. */
 static int pose_at(lua_State *L, int index, ModelPose *pose)
@@ -305,7 +310,7 @@ static int push_bounds(lua_State *L, const ModelBounds *b)
     lua_pushinteger(L, b->top);
     lua_pushinteger(L, b->right);
     lua_pushinteger(L, b->bottom);
-    lua_pushinteger(L, b->nearest);
+    push_depth(L, b->nearest);
     return 5;
 }
 
@@ -318,6 +323,29 @@ static int refused(lua_State *L, const char *why)
     return 2;
 }
 
+/* A model's file is not needed any more. */
+static void file_done(const Script *s, const Model *m)
+{
+    const MemoriesLuaHost *host = s->lua ? MemoriesLua_Host(s->lua) : NULL;
+    if (m->file[0] && host && host->model_done) host->model_done(host->context, m->place);
+}
+
+/* The place of a name: the mod's own "models" first, so that no other mod changes what a script gets, then its own files,
+ * then the others'; "mod-id:name" is that mod's. Below 0 with why; `file`: it is a file's. */
+static int named(const MemoriesLuaHost *host, const char *name, int *file, char *why, size_t why_size)
+{
+    const int others = strchr(name, ':') != NULL;
+    int place = host->model_named ? host->model_named(host->context, name, others, why, why_size) : -1;
+    if (place == -1 && !others && strlen(name) < FILE_NAME && host->model_file)
+        *file = (place = host->model_file(host->context, name, why, why_size)) >= 0;
+    if (place == -1 && !others && host->model_named) place = host->model_named(host->context, name, 1, why, why_size);
+    if (place == -1)
+        snprintf(why, why_size, others ? "that mod has no model %.80s, or is not on" :
+                 strlen(name) < FILE_NAME ? "there is no model %.80s: no mod has one of that name, and this one no such file" :
+                 "there is no model %.80s: no mod has one of that name, and a file's has up to 63 letters here", name);
+    return place;
+}
+
 /* yfm.model.load(card, a "models" name or a file of the mod's[, "attack" or "defense"]): a model, or nil and why. */
 static int model_load(lua_State *L)
 {
@@ -326,27 +354,29 @@ static int model_load(lua_State *L)
     const char *name = lua_type(L, 1) == LUA_TSTRING ? lua_tostring(L, 1) : NULL;
     const int card = name ? 0 : whole_at(L, 1, "card", 1, 0x7FFFFFFF), stance = luaL_checkoption(L, 2, "attack", stances);
     Script *s = mine(L);
-    int model, handle, i = 0;
-    while (i < MODELS && s->models[i].handle) i++;
-    if (i == MODELS) return refused(L, "a script has 12 models at once");
+    Model *m = s->models;
+    int model, handle, number;
+    while (m < s->models + MODELS && m->handle) m++;
+    if (m == s->models + MODELS) return refused(L, "a script has 12 models at once");
     MemoriesLua_ChargeBytes(L, COST_LOAD * 16);
-    memset(&s->models[i], 0, sizeof(s->models[i]));
-    if (!(model = service->find(card, name))) {
-        const MemoriesLuaHost *host = MemoriesLua_Host(s->lua);
-        char why[256] = "there are no files here";
-        int place;
-        if (!name) return refused(L, "that card has no model");
-        if (strlen(name) >= FILE_NAME) return refused(L, "no mod's \"models\" has that name, and a file's name has up to 63 letters here");
-        if ((place = host->model_file ? host->model_file(host->context, name, why, sizeof(why)) : -1) < 0) return refused(L, why);
-        memcpy(s->models[i].file, name, strlen(name) + 1);
-        model = service->of_file(place);
+    number = (int)(m - s->models) + 1;
+    memset(m, 0, sizeof(*m));
+    if (name) {
+        char why[256] = "";
+        int file = 0;
+        const int place = named(MemoriesLua_Host(s->lua), name, &file, why, sizeof(why));
+        if (place < 0) return refused(L, why);
+        if (file) memcpy(m->file, name, strlen(name) + 1), m->place = place;
+        model = service->of_mod(place);
+    } else if (!(model = service->find(card))) {
+        return refused(L, "that card has no model");
     }
     inside++;
-    handle = s->models[i].handle = service->load(s->owner, model, stance);
+    if (!(handle = m->handle = service->load(s->owner, model, stance))) file_done(s, m), m->file[0] = '\0';
     leave_service();
     if (!handle)
         return refused(L, "the model could not be loaded: it cannot be read, or the mods have too many");
-    lua_pushinteger(L, i + 1);
+    lua_pushinteger(L, number);
     return 1;
 }
 
@@ -428,10 +458,24 @@ static int model_free(lua_State *L)
         memset(p, 0, sizeof(*p));
     } else {
         Model *m = model_at(L, 1);
-        service->free(script_of(lua_of(L))->owner, m->handle);
+        const Script *s = script_of(lua_of(L));
+        service->free(s->owner, m->handle);
+        file_done(s, m);
         memset(m, 0, sizeof(*m));
     }
     return 0;
+}
+
+/* yfm.model.has(number): whether a model or a picture of the script's has it; after a load it may not have come back. */
+static int model_has(lua_State *L)
+{
+    const MemoriesLuaModels *service = ready(L);
+    const Script *s = script_of(lua_of(L));
+    const int number = whole_at(L, 1, "model", -0x7FFFFFFF, 0x7FFFFFFF), picture = number >= FIRST_PICTURE;
+    const int place = number - (picture ? FIRST_PICTURE : 1);
+    (void)service;
+    lua_pushboolean(L, s && place >= 0 && (picture ? place < PICTURES && s->pictures[place].handle : place < MODELS && s->models[place].handle));
+    return 1;
 }
 
 static void let_go(Script *s)
@@ -517,7 +561,10 @@ static int model_frames(lua_State *L)
     return 1;
 }
 
-/* yfm.model.at(model): the row, where in it and how long it is in sixteenths of a frame, whether it stopped, its attack's row. */
+/* A place in a row, in frames as `seek` takes them: the service has sixteenths. */
+static lua_Number frames_of(int position) { return (lua_Number)position / 16; }
+
+/* yfm.model.at(model): the row, where in it and how long it is in frames, whether it stopped, its attack's row. */
 static int model_at_row(lua_State *L)
 {
     const MemoriesLuaModels *service = ready(L);
@@ -525,8 +572,8 @@ static int model_at_row(lua_State *L)
     ModelAnimation now = {0};
     service->animation(script_of(lua_of(L))->owner, m->handle, &now);
     lua_pushinteger(L, now.row);
-    lua_pushinteger(L, now.position);
-    lua_pushinteger(L, now.length);
+    lua_pushnumber(L, frames_of(now.position));
+    lua_pushnumber(L, frames_of(now.length));
     lua_pushboolean(L, now.stopped);
     lua_pushinteger(L, now.attack);
     return 5;
@@ -550,7 +597,8 @@ static int model_sounds(lua_State *L)
         lua_createtable(L, 0, 4);
         number_field(L, "row", sounds[i].row);
         number_field(L, "note", sounds[i].note);
-        number_field(L, "when", sounds[i].when);
+        lua_pushnumber(L, frames_of(sounds[i].when));
+        lua_setfield(L, -2, "when");
         lua_pushboolean(L, sounds[i].voice);
         lua_setfield(L, -2, "voice");
         lua_rawseti(L, -2, i + 1);
@@ -566,7 +614,7 @@ static int model_record(lua_State *L)
     const int first = whole_at(L, 2, "first", 0, RECORD_SECTORS - 1), sectors = whole_at(L, 3, "sectors", 1, RECORD_SECTORS - first);
     const size_t size = (size_t)sectors * SECTOR;
     void *bytes;
-    MemoriesLua_ChargeBytes(L, size);
+    MemoriesLua_ChargeBytes(L, RECORD_SECTORS * SECTOR); /* a mod's is read whole, whatever is asked for */
     bytes = lua_newuserdatauv(L, size, 0);
     if (service->read_record(script_of(lua_of(L))->owner, m->handle, first, sectors, bytes) != sectors) return refused(L, "the record cannot be read");
     lua_pushlstring(L, bytes, size);
@@ -617,7 +665,13 @@ static int model_body(lua_State *L)
     Model *m = model_at(L, 1);
     const int yaw = optional_at(L, 2, "yaw", -PLACE_MOST, PLACE_MOST, 0) & (MODEL_ONE - 1);
     ModelBody body = {0};
-    if (!in_pass(L, service, MODEL_VIEW_SCREEN) || !service->body(script_of(lua_of(L))->owner, m->handle, yaw, &body)) {
+    int there = in_pass(L, service, MODEL_VIEW_SCREEN);
+    if (there) {
+        inside++;
+        there = service->body(script_of(lua_of(L))->owner, m->handle, yaw, &body);
+        leave_service();
+    }
+    if (!there) {
         lua_pushnil(L);
         return 1;
     }
@@ -661,14 +715,19 @@ static int model_project(lua_State *L)
     const MemoriesLuaModels *service = ready(L);
     const int view = view_of(L, 1), x = whole_at(L, 2, "x", -0x8000, 0x7FFF), y = whole_at(L, 3, "y", -0x8000, 0x7FFF);
     const int z = whole_at(L, 4, "z", -0x8000, 0x7FFF);
-    int sx = 0, sy = 0, depth = 0;
-    if (!in_pass(L, service, view) || !service->project(script_of(lua_of(L))->owner, view, x, y, z, &sx, &sy, &depth)) {
+    int sx = 0, sy = 0, depth = 0, there = in_pass(L, service, view);
+    if (there) {
+        inside++;
+        there = service->project(script_of(lua_of(L))->owner, view, x, y, z, &sx, &sy, &depth);
+        leave_service();
+    }
+    if (!there) {
         lua_pushnil(L);
         return 1;
     }
     lua_pushinteger(L, sx);
     lua_pushinteger(L, sy);
-    lua_pushinteger(L, depth);
+    push_depth(L, depth);
     return 3;
 }
 
@@ -678,7 +737,7 @@ static int model_quad(lua_State *L)
     const MemoriesLuaModels *service = ready(L);
     Picture *p = picture_at(L, 1);
     ModelQuad quad = {0};
-    int given = 0;
+    int given = 0, drawn;
     quad.tint = 0x808080;
     quad.table = MODEL_TABLE_SCENE;
     quad.depth = -1;
@@ -686,14 +745,19 @@ static int model_quad(lua_State *L)
     for (lua_pushnil(L); lua_next(L, 2); lua_pop(L, 1)) {
         const char *key = key_of(L);
         if (common_field(L, key, &quad.tint, &quad.blend, &quad.fade, &quad.table, &quad.depth)) continue;
-        if (!strcmp(key, "left")) quad.left = whole_at(L, -1, key, -1024, 1023), given |= 1;
-        else if (!strcmp(key, "top")) quad.top = whole_at(L, -1, key, -1024, 1023), given |= 2;
-        else if (!strcmp(key, "right")) quad.right = whole_at(L, -1, key, -1024, 1023), given |= 4;
-        else if (!strcmp(key, "bottom")) quad.bottom = whole_at(L, -1, key, -1024, 1023), given |= 8;
+        if (!strcmp(key, "left")) quad.left = whole_at(L, -1, key, -0x8000, 0x7FFF), given |= 1;
+        else if (!strcmp(key, "top")) quad.top = whole_at(L, -1, key, -0x8000, 0x7FFF), given |= 2;
+        else if (!strcmp(key, "right")) quad.right = whole_at(L, -1, key, -0x8000, 0x7FFF), given |= 4;
+        else if (!strcmp(key, "bottom")) quad.bottom = whole_at(L, -1, key, -0x8000, 0x7FFF), given |= 8;
         else luaL_error(L, "a picture's place has no \"%s\"", key);
     }
     if (given != 15 || quad.depth < 0) return luaL_error(L, "a picture's place has left, top, right, bottom and depth");
-    lua_pushboolean(L, in_pass(L, service, MODEL_VIEW_SCREEN) && service->draw_picture(script_of(lua_of(L))->owner, p->handle, &quad));
+    if ((drawn = in_pass(L, service, MODEL_VIEW_SCREEN)) != 0) {
+        inside++;
+        drawn = service->draw_picture(script_of(lua_of(L))->owner, p->handle, &quad);
+        leave_service();
+    }
+    lua_pushboolean(L, drawn);
     return 1;
 }
 
@@ -714,16 +778,17 @@ static int model_effect(lua_State *L)
     const MemoriesLuaModels *service = ready(L);
     Model *m = model_at(L, 1);
     const int owner = script_of(lua_of(L))->owner;
+    int target = 0, x = 0, z = 0, started;
     if (m->file[0]) { /* the attack's code in a file is the PlayStation's, and nothing can look that over */
         lua_pushboolean(L, 0);
         return 1;
     }
-    if (lua_isnoneornil(L, 3)) {
-        lua_pushboolean(L, service->effect(owner, m->handle, model_at(L, 2)->handle, 0, 0));
-    } else {
-        const int x = whole_at(L, 2, "x", -0x8000, 0x7FFF), z = whole_at(L, 3, "z", -0x8000, 0x7FFF);
-        lua_pushboolean(L, service->effect(owner, m->handle, 0, x, z));
-    }
+    if (lua_isnoneornil(L, 3)) target = model_at(L, 2)->handle;
+    else x = whole_at(L, 2, "x", -0x8000, 0x7FFF), z = whole_at(L, 3, "z", -0x8000, 0x7FFF);
+    inside++;
+    started = service->effect(owner, m->handle, target, x, z);
+    leave_service();
+    lua_pushboolean(L, started);
     return 1;
 }
 
@@ -799,21 +864,24 @@ void MemoriesLuaModel_Keep(MemoriesLua *lua)
 }
 
 /* In the service's place it had, or in `any`: 0 when it could not. */
-static int bring_back(Script *s, const MemoriesLuaModels *service, const Kept *from, int any)
+static int bring_back(Script *s, const MemoriesLuaModels *service, const Kept *from, int any, char *why, size_t why_size)
 {
     Model *m;
     ModelSaved saved = from->saved;
     if (from->number < 1 || from->number > MODELS || (m = &s->models[from->number - 1])->handle || !memchr(from->file, 0, FILE_NAME)) return 1;
     if (from->file[0]) { /* its place among the files may be another by now */
         const MemoriesLuaHost *host = MemoriesLua_Host(s->lua);
-        char why[256];
-        const int place = host->model_file ? host->model_file(host->context, from->file, why, sizeof(why)) : -1;
-        if (place < 0) return 0;
-        saved.model = service->of_file(place);
+        m->place = host->model_file ? host->model_file(host->context, from->file, why, why_size) : -1;
+        if (m->place < 0) return 0;
+        memcpy(m->file, from->file, FILE_NAME);
+        saved.model = service->of_mod(m->place);
     }
     if (any) saved.handle = 0; /* its place is another's by now */
-    if (!(m->handle = service->restore(s->owner, &saved))) return 0;
-    memcpy(m->file, from->file, FILE_NAME);
+    if (!(m->handle = service->restore(s->owner, &saved))) {
+        file_done(s, m);
+        m->file[0] = '\0';
+        return 0;
+    }
     for (int k = 0; k < 3; k++) m->feet[k] = from->feet[k];
     m->measured = from->measured != 0;
     m->percent = from->percent < 0 ? 0 : from->percent > 10000 ? 10000 : from->percent;
@@ -828,6 +896,7 @@ void MemoriesLuaModel_Restore(MemoriesLua *lua, const unsigned char *from, size_
 {
     const MemoriesLuaModels *service = service_of(lua);
     int32_t count = 0;
+    char why[256];
     Script *s = script_of(lua);
     if (from && size >= 8 && !memcmp(from, KEPT_MARK, 4)) memcpy(&count, from + 4, 4);
     if (count < 0 || count > MODELS || (size_t)count * sizeof(Kept) > (size > 8 ? size - 8 : 0)) count = 0;
@@ -845,9 +914,10 @@ void MemoriesLuaModel_Restore(MemoriesLua *lua, const unsigned char *from, size_
         if (count) memcpy(s->kept, from + 8, (size_t)count * sizeof(Kept));
     }
     if (passing == s) passing = NULL;
+    for (int i = 0; i < MODELS; i++) file_done(s, &s->models[i]);
     memset(s->models, 0, sizeof(s->models));
     inside++;
-    for (int i = 0; i < s->kept_count && s->lua; i++) if (bring_back(s, service, &s->kept[i], 0)) s->kept[i].number = 0;
+    for (int i = 0; i < s->kept_count && s->lua; i++) if (bring_back(s, service, &s->kept[i], 0, why, sizeof(why))) s->kept[i].number = 0;
     for (int i = 0; i < PICTURES; i++) {
         Picture *p = &s->pictures[i];
         int w, h;
@@ -869,8 +939,10 @@ void MemoriesLuaModel_RestoreRest(MemoriesLua *lua)
     inside++;
     for (int i = 0; i < s->kept_count && s->lua; i++) {
         const MemoriesLuaHost *host = MemoriesLua_Host(s->lua);
-        if (!s->kept[i].number || bring_back(s, service, &s->kept[i], 1)) continue;
-        if (host->log) host->log(host->context, "a model of the save state could not be loaded again");
+        char why[256] = "it cannot be read, or the mods have too many", text[320];
+        if (!s->kept[i].number || bring_back(s, service, &s->kept[i], 1, why, sizeof(why))) continue;
+        snprintf(text, sizeof(text), "model %d of the save state could not be loaded again: %s", (int)s->kept[i].number, why);
+        if (host->log) host->log(host->context, text);
     }
     s->kept_count = 0;
     leave_service();
@@ -888,6 +960,7 @@ const luaL_Reg MemoriesLuaModel_Functions[] = {
     {"field", model_field},
     {"frames", model_frames},
     {"free", model_free},
+    {"has", model_has},
     {"keep_view", model_keep_view},
     {"load", model_load},
     {"parts", model_parts},

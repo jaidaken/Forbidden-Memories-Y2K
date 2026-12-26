@@ -185,6 +185,13 @@ s32 Model_MapToBasePrimitiveHandler(s32 handler_value) {
 void Model_RegisterHandlerKey(s32 type_key, s32 handler_value) {
     s32 registry_index;
     ModelHandlerRegistryEntry *registry_entry = gModel_aHandlerKeyRegistry;
+#ifdef MEMORIES_PC
+    /* What passes over a kind it does not know is no driver to look up, and
+       a mod's model may have many such kinds: the table is for all. */
+    if (handler_value == (s32)GsU_00000000) {
+        return;
+    }
+#endif
     for (registry_index = 0; registry_index < MODEL_HANDLER_REGISTRY_COUNT; registry_index++, registry_entry++) {
         if (registry_entry->key == type_key) {
             return;

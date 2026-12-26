@@ -1,7 +1,10 @@
 /* model_check.h. An offset in the data is in words of four bytes from its start; `at` below always is one.
  *
  * What the game writes to or follows is marked, and may not overlap: STRUCT are the words it reads as offsets, types and rows,
- * POLYGON the polygons (whose page and palette words it moves to the slot's), WRITTEN what it works in. */
+ * POLYGON the polygons (whose page and palette words it moves to the slot's), WRITTEN what it works in.
+ *
+ * It refuses what would have the game read or write past the model, or never come back. What is only odd passes, with a word for
+ * the log (odd). */
 #include "model_check.h"
 #include <stdarg.h>
 #include <stdint.h>
@@ -9,7 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { STRUCT = 1, POLYGON = 2, WRITTEN = 4, HEAD = 8, ROW = 16 };
+enum { STRUCT = 1, POLYGON = 2, WRITTEN = 4, HEAD = 8, ROW = 16, EMPTY = 32 };
 #define UNITS_MOST 60
 #define PARTS_MOST 58
 #define ROWS 10
@@ -20,7 +23,10 @@ enum { STRUCT = 1, POLYGON = 2, WRITTEN = 4, HEAD = 8, ROW = 16 };
 #define SEQUENCE 7                        /* words of a GsSEQ */
 #define KEY 5                             /* words of the longest keyframe, and of what is copied of one */
 #define PACKETS_MOST (0x35000 / 2 - 0x800) /* a frame of a slot (battle_models.c), less what the battle keeps free */
-#define STATES 65536
+#define STATES_FIRST 65536
+#define STATES_LAST 0x400000
+#define CORNERS_MOST 0x100000             /* shared ones to work out in a frame, all together */
+#define RECORD_BYTES (96 * 2048)
 #define STEPS_MOST 4096                   /* rows followed without a frame shown */
 
 typedef struct {
@@ -30,15 +36,18 @@ typedef struct {
     unsigned char *marks;
     char *why;
     size_t why_size;
-    uint32_t units, header, coordinates, coordinate_count;
+    uint32_t units, used, header, coordinates, coordinate_count, mapped;
     uint32_t image_header, commands, keys, types, type_count;
     const uint32_t *sequences;
     int parts, normals, pages;
-    size_t packets;
+    size_t packets, shared;
+    int bigger, oddities;
+    unsigned char *needs; /* for a sections' header, how many of them a primitive reads as it is drawn */
+    unsigned char sized[PARTS_MOST]; /* a part that has a size in some row */
     uint16_t first[ROWS][PARTS_MOST];
     unsigned lasts[ROWS][PARTS_MOST];
     uint64_t *states;
-    size_t state_count;
+    size_t state_count, state_room;
 } Check;
 
 static int no(Check *c, const char *format, ...)
@@ -50,6 +59,15 @@ static int no(Check *c, const char *format, ...)
         va_end(arguments);
     }
     return 0;
+}
+/* Nothing to refuse it for: the first such thing is what is said of a model that passes. */
+static void odd(Check *c, const char *format, ...)
+{
+    va_list arguments;
+    if (c->oddities++ || !c->why_size) return;
+    va_start(arguments, format);
+    vsnprintf(c->why, c->why_size, format, arguments);
+    va_end(arguments);
 }
 
 /* `count` words at `at` taken as `kind`: inside the data (or, WRITTEN, the memory), and nothing's that it may not touch. */
@@ -93,12 +111,17 @@ static int headers(Check *c)
 
 /* --- polygons ------------------------------------------------------------- */
 
-/* The page words a polygon may have: as BattleModels_Page. */
-static int page_given(const Check *c, unsigned page)
+/* The page words that polygons of a bigger model may have: as BattleModels_Page. A record's may have any, but not a texture bank
+ * of their own: a page that is not the model's only looks wrong. */
+static int page_given(Check *c, unsigned page)
 {
     static const unsigned char places[][2] = {{14, 1}, {15, 1}, {10, 0}, {11, 0}, {12, 0}, {13, 0}, {14, 0}, {15, 0}};
     const unsigned row = page >> 4 & 1, depth = page >> 7 & 3, columns = depth == 0 ? 1 : depth == 1 ? 2 : 4;
     if (page & 0x7C00) return 0;
+    if (!c->bigger) {
+        if ((page & 15) < 10 || (page & 15) > 13 || !row) odd(c, "polygons on texture page %u of row %u, which is not the model's", page & 15, row);
+        return 1;
+    }
     for (unsigned column = page & 15, left = columns; left; left--, column++) {
         int given = column >= 10 && column <= 13 && row == 1;
         for (int i = 0; i < c->pages && !given; i++) given = places[i][0] == column && places[i][1] == row;
@@ -107,42 +130,50 @@ static int page_given(const Check *c, unsigned page)
     return 1;
 }
 
-/* A run of polygons: `size` is the primitive's second word, how many there are in its high half. */
-static int polygons(Check *c, uint32_t head, uint32_t sections, uint32_t type, uint32_t size, uint32_t offset)
+static void needs(Check *c, uint32_t head, unsigned sections)
+{
+    if (c->needs[head] < sections) c->needs[head] = (unsigned char)sections;
+}
+
+/* A run of polygons (`drawn`: by a driver; the others the game moves to the slot's pages and passes over): `size` is the primitive's second word, how many there are in its high half. */
+static int polygons(Check *c, uint32_t head, uint32_t type, uint32_t size, uint32_t offset, int drawn)
 {
     const int shared = type >> 24 == 1, quad = (type & 0xFF) >= 0x11, smooth = (type & 4) != 0, window = (type & 0x200) != 0;
     const unsigned stride = (quad ? smooth ? 7 : 6 : smooth ? 6 : 5) + (window ? 1u : 0u), corners = quad ? 4 : 3;
     const uint32_t count = size >> 16 & 0x7FFF, from = section(c, head, 1), vertices = section(c, head, shared ? 3 : 2);
-    const uint32_t normals = sections >= (shared ? 5u : 3u) ? section(c, head, shared ? 5 : 3) : END;
+    const uint32_t normals = section(c, head, shared ? 5 : 3);
     if (!count) return 1;
-    if (sections < (shared ? 5u : 3u) || from == END || vertices == END || normals == END) return no(c, "polygons without their sections");
+    if (from == END || (drawn && (vertices == END || normals == END))) return no(c, "polygons without their sections");
+    needs(c, head, !drawn ? 1 : shared ? 5 : 3);
     if (offset > c->n || !take(c, (size_t)from + offset, (size_t)count * stride, POLYGON, "polygons")) return 0;
     for (uint32_t i = 0; i < count; i++) {
         const uint32_t *record = c->w + from + offset + (size_t)i * stride + (window ? 1 : 0);
         const uint16_t *half = (const uint16_t *)(const void *)record;
-        if (window && record[-1] >> 24 != 0xE2) return no(c, "a polygon's texture window is not one");
-        if (!page_given(c, half[3])) return no(c, "a polygon is on texture page %u of row %u, which the model does not have", half[3] & 15u, half[3] >> 4 & 1u);
+        if (drawn && window && record[-1] >> 24 != 0xE2) return no(c, "a polygon's texture window is not one");
+        if (drawn && !page_given(c, half[3])) return no(c, "a polygon is on texture page %u of row %u, which the model does not have", half[3] & 15u, half[3] >> 4 & 1u);
         for (unsigned k = 0; k < corners; k++) {
             const unsigned vertex = smooth ? half[7 + k * 2] : half[(quad ? 8 : 7) + k];
             const unsigned normal = !smooth ? half[quad ? 7 : 6] : half[quad && !k ? 5 : 6 + k * 2];
-            if (!readable(c, vertices + (size_t)vertex * 2, 2) || !readable(c, normals + (size_t)normal * 2, 2))
+            if (drawn && (!readable(c, vertices + (size_t)vertex * 2, 2) || !readable(c, normals + (size_t)normal * 2, 2)))
                 return no(c, "a polygon has corner %u or normal %u, past the end of the model data", vertex, normal);
             if (!shared && (int)normal > c->normals) c->normals = (int)normal;
         }
     }
-    c->packets += (size_t)count * 4 * (1 + corners * 2 + (smooth ? corners : 1) + (window ? 2 : 0));
-    return c->packets <= PACKETS_MOST || no(c, "it has more polygons than a frame has room for");
+    if (drawn) c->packets += (size_t)count * 4 * (1 + corners * 2 + (smooth ? corners : 1) + (window ? 2 : 0));
+    return !c->bigger || c->packets <= PACKETS_MOST || no(c, "it has more polygons than a frame has room for");
 }
 
 /* The corners and normals worked out once for the polygons that share them. */
-static int shared_corners(Check *c, uint32_t head, uint32_t sections, const uint32_t *primitive)
+static int shared_corners(Check *c, uint32_t head, const uint32_t *primitive)
 {
     static const unsigned char from[2] = {2, 4}, to[2] = {3, 5};
     for (int k = 0; k < 2; k++) {
         const uint32_t count = primitive[1 + 3 * k], source = primitive[2 + 3 * k], result = primitive[3 + 3 * k];
         const uint32_t source_at = section(c, head, from[k]), result_at = section(c, head, to[k]);
         if (!count) continue;
-        if (sections < 5 || source_at == END || result_at == END) return no(c, "shared corners without their sections");
+        needs(c, head, 5);
+        if ((c->shared += count) > CORNERS_MOST) return no(c, "it has too many shared corners");
+        if (source_at == END || result_at == END) return no(c, "shared corners without their sections");
         if (count > c->n || source > c->n || result > c->n || !readable(c, source_at + (size_t)source * 2, (size_t)count * 2))
             return no(c, "shared corners past the end of the model data");
         if (!take(c, result_at + (size_t)result * 2, (size_t)count * 2, WRITTEN, "the work area of shared corners")) return 0;
@@ -155,9 +186,10 @@ static int shared_corners(Check *c, uint32_t head, uint32_t sections, const uint
 static int picture(Check *c, uint32_t at, int palette, const uint32_t *record)
 {
     const uint16_t *rect = (const uint16_t *)(const void *)record;
-    const unsigned x = rect[0], y = rect[1], w = rect[2], h = rect[3];
-    const size_t words = ((size_t)w * h + 1) / 2;
-    if (!w || !h || x < 640 || x + w > 896 || (palette ? y % 8 + h > 8 : y < 256 || y + h > 512))
+    const unsigned y = rect[1], w = rect[2], h = rect[3], x = palette && (int16_t)rect[0] < 640 ? 640 : rect[0]; /* the slot's own */
+    const size_t words = ((size_t)(w ? w : 1) * h + 1) / 2; /* of a palette the first color of each row is written, whatever its width */
+    if (!h || (!w && !palette)) return 1; /* nothing to put there */
+    if (x < 640 || x + w > 896 || (palette ? y % 8 + h > 8 : y < 256 || y + h > 512))
         return no(c, "a %s it carries is outside its place in video memory", palette ? "palette" : "picture");
     if (at == END || record[2] > c->n || !readable(c, at + (size_t)record[2], words)) return no(c, "a picture it carries is past the end of the model data");
     return !palette || take(c, at + (size_t)record[2], words, WRITTEN, "a palette it carries");
@@ -167,6 +199,7 @@ static int pictures(Check *c, uint32_t head, uint32_t type, const uint32_t *size
 {
     const uint32_t count = *size >> 16 & 0x7FFF, each = type == 0x02000001 ? 6 : 3;
     if (type > 0x02000001 || (*size & 0xFFFF) != 1 + count * each) return no(c, "a picture unit of a kind the game does not know");
+    needs(c, head, each == 6 ? 2 : 1);
     for (uint32_t i = 0; i < count; i++) {
         if (!picture(c, section(c, head, 1), 0, size + 1 + i * each)) return 0;
         if (each == 6 && !picture(c, section(c, head, 2), 1, size + 4 + i * each)) return 0;
@@ -182,12 +215,12 @@ static int coordinates(Check *c, uint32_t at)
     if (c->coordinates) return no(c, "it has its parts' places twice");
     if (at == END || !readable(c, at, 1)) return no(c, "its parts' places are not there");
     count = c->w[at];
-    if (count < 1 || count > UNITS_MOST || count + 2 < c->units) return no(c, "it has %u units and places for %u", c->units, count);
+    if (count < 1 || count > UNITS_MOST || count + 2 < c->used) return no(c, "it has %u units and places for %u", c->used, count);
     if (!take(c, at, 1 + (size_t)count * COORDINATE, STRUCT, "its parts' places")) return 0;
     c->coordinates = at, c->coordinate_count = count;
     for (uint32_t i = 0; i < count; i++) {
         uint32_t k = i, steps = 0;
-        if (c->w[at + 1 + i * COORDINATE]) return no(c, "a part's place is said to be worked out already");
+        if (c->w[at + 1 + i * COORDINATE]) odd(c, "a part's place is said to be worked out already");
         for (;; steps++) {
             const uint32_t parent = c->w[at + 1 + k * COORDINATE + COORDINATE - 1];
             if (!parent) break;
@@ -204,6 +237,7 @@ static int animation(Check *c, uint32_t head, uint32_t at, uint32_t size)
 {
     const uint32_t parts = size >> 16 & 0x7FFF;
     uint32_t types;
+    if (c->parts) return no(c, "it has two animations");
     if (c->w[head] != 5 || c->w[head + 1] != 5 || section(c, head, 2) == END || section(c, head, 3) == END || section(c, head, 4) == END ||
         section(c, head, 5) == END) return no(c, "its animation is without its sections");
     if (!parts || parts > PARTS_MOST || (size & 0xFFFF) != 1 + parts * SEQUENCE) return no(c, "it has %u animated parts (1 to %d)", parts, PARTS_MOST);
@@ -230,56 +264,65 @@ static int animated_parts(Check *c, uint32_t head)
 
 /* --- units ---------------------------------------------------------------- */
 
-static int primitive(Check *c, uint32_t unit, uint32_t head, uint32_t *sections, uint32_t at, int first, uint32_t *animated)
+/* Whether a driver draws them (Model_GetPrimitiveHandler, Model_GetSharedPrimitiveHandler); what has none is passed over. */
+static int has_driver(uint32_t kind, uint32_t family, uint32_t low)
+{
+    if (kind) return family <= 0x30 && !(family & 15) && low & 4;
+    return (family <= 0x30 && !(family & 15)) || (family == 2 && (low == 0xD || low == 0x15));
+}
+
+static int primitive(Check *c, uint32_t unit, uint32_t head, uint32_t at, int first, uint32_t *animated)
 {
     const uint32_t size = c->w[at + 1], kind = c->w[at] >> 24;
     uint32_t type = c->w[at];
     const uint32_t low = type & 0xFFFF, family = type >> 16 & 0x7F;
+    if (!type) return no(c, "a primitive of no kind");
     if (type == 0x03800000) {
         if (unit || !first) return no(c, "its animation is not at the start of its first unit");
         *animated = head;
         return animation(c, head, at + 1, size);
     }
     if (kind == 2) return pictures(c, head, type, &c->w[at + 1]);
-    if (!type || kind > 1) return no(c, "a primitive 0x%08X, of a kind the game does not know", type);
-    if (type & 0x800000) {
+    if (type & 0x800000 && (kind < 2 || kind == 5 || kind == 6)) { /* GsMapCoordUnit, which takes the section off the header */
         if (!coordinates(c, section(c, head, c->w[head]))) return 0;
-        *sections = c->w[head] - 1;
+        c->mapped = head;
         type &= ~0x800000u;
     }
-    if (kind == 1 && !low) {
-        if (type != 0x01000000) return 1; /* as below */
-        return (size & 0xFFFF) == 7 ? shared_corners(c, head, *sections, &c->w[at + 1]) : no(c, "shared corners of another length");
+    if (kind == 1 && !low && !family)
+        return (size & 0xFFFF) == 7 ? shared_corners(c, head, &c->w[at + 1]) : no(c, "shared corners of another length");
+    if (kind < 2 && (low == 0x9 || low == 0xD || low == 0x11 || low == 0x15 || low == 0x209 || low == 0x20D || low == 0x211 || low == 0x215)) {
+        const int drawn = has_driver(kind, family, low);
+        if (drawn ? (size & 0xFFFF) != 2 : (size & 0xFFFF) < 2) return no(c, "polygons 0x%08X of another length", type);
+        if (!drawn) odd(c, "polygons 0x%08X, which the game does not draw", type);
+        return polygons(c, head, type, size, c->w[at + 2], drawn);
     }
-    if (low != 0x9 && low != 0xD && low != 0x11 && low != 0x15 && low != 0x209 && low != 0x20D && low != 0x211 && low != 0x215)
-        return 1; /* the game passes over it */
-    if ((family != 0 && family != 0x10 && family != 0x20 && family != 0x30) || (kind == 1 && !(low & 4)) || (size & 0xFFFF) != 2)
-        return no(c, "polygons 0x%08X, of a kind the game does not know", type);
-    return polygons(c, head, *sections, type, size, c->w[at + 2]);
+    if (type) odd(c, "a primitive 0x%08X, which the game passes over", type);
+    return 1;
 }
 
 static int units(Check *c)
 {
-    uint32_t animated = 0, mapped = 0, left = 0;
+    uint32_t animated = 0;
     for (uint32_t unit = 0; unit < c->units; unit++) {
         uint32_t block = c->w[4 + unit]; /* 0 for none; the mark of an end is one only in a block */
         if (block == END) return no(c, "unit %u is nowhere", unit);
         for (int first = 1; block && block != END; first = 0) {
             uint32_t head, count, at;
+            if (first && block < c->n && c->marks[block] & EMPTY) break; /* one with nothing in it does for several units */
             if (!take(c, block, 3, STRUCT, "a block of primitives")) return 0;
             head = c->w[block + 1], count = c->w[block + 2];
             if (head >= c->n || !(c->marks[head] & HEAD)) return no(c, "a block of primitives without a header");
             if (!(count & 0x80000000u) || (count &= 0x7FFFFFFFu) > 0x7FFF || (!count && !first)) return no(c, "a block of %u primitives", count);
+            if (!count && c->w[block] == END) c->marks[block] |= EMPTY;
             at = block + 3;
+            if (unit >= c->used) count = 0; /* past those that the game takes: it only finds its blocks */
             for (uint32_t i = 0; i < count; i++) {
-                uint32_t words, sections;
+                uint32_t words;
                 if (!take(c, at, 2, STRUCT, "a primitive")) return 0;
                 words = c->w[at + 1] & 0xFFFF;
                 if (!(c->w[at + 1] & 0x80000000u) || !words) return no(c, "a primitive that is not one");
                 if (!take(c, at + 2, words - 1, STRUCT, "a primitive")) return 0;
-                sections = c->w[head] - (mapped == head && mapped ? left : 0);
-                if (!primitive(c, unit, head, &sections, at, !i, &animated)) return 0;
-                if (c->w[at] & 0x800000 && c->w[at] >> 24 < 2) mapped = head, left = 1;
+                if (!primitive(c, unit, head, at, !i, &animated)) return 0;
                 if (!unit && !i && c->w[at] >> 24 == 2) c->image_header = head;
                 at += 1 + words;
             }
@@ -289,6 +332,9 @@ static int units(Check *c)
     }
     if (!c->coordinates) return no(c, "it has no places of its parts");
     if (!c->parts) return no(c, "it has no animation");
+    /* The last section of the header that the places came with is gone for all who use it as they are drawn. */
+    if (c->mapped == animated) return no(c, "its animation shares a header with its parts' places");
+    if (c->needs[c->mapped] >= c->w[c->mapped]) return no(c, "a primitive needs the section that its parts' places are taken from");
     return animated_parts(c, animated);
 }
 
@@ -387,8 +433,17 @@ static uint32_t next_key(Check *c, uint32_t index, uint32_t *row)
     return END;
 }
 
-/* A key's values can be read: five words of them at most. */
-static int key_there(const Check *c, uint32_t word) { return readable(c, c->keys + (size_t)(word & 0xFFFF), KEY); }
+/* A turn of kind `kind` has a size too: its keys are of five words, else of three. */
+static int sized(const Check *c, uint32_t kind) { return kind < c->type_count && c->w[c->types + 1 + kind] & 0x100; }
+/* The values of the keys at both ends of a turn can be read, as the kind of its end says how many. */
+static int turn_there(Check *c, int part, uint32_t from, uint32_t to)
+{
+    const uint32_t kind = to >> 24 & 0x7F;
+    const size_t words = sized(c, kind) ? KEY : 3;
+    if (kind >= c->type_count) return 0;
+    if (words == KEY) c->sized[part] = 1;
+    return readable(c, c->keys + (size_t)(from & 0xFFFF), words) && readable(c, c->keys + (size_t)(to & 0xFFFF), words);
+}
 /* Whether the parts' place `part` in the kinds' list is one with a size too: five words are kept of it, not three. The game reads
  * the list by the part's number, not by its kind. */
 static int longer(const Check *c, int part)
@@ -396,11 +451,25 @@ static int longer(const Check *c, int part)
     return part < 64 && (uint32_t)part < (c->type_count & 0xFFFF) && c->w[c->types + 1 + part] & 0x100;
 }
 
+/* 1 when it was, 0 when it is new, -1 without room to know. */
 static int seen(Check *c, uint32_t from, uint32_t to, uint32_t row)
 {
     const uint64_t state = ((uint64_t)from << 32 | to << 8 | row) + 1;
-    size_t i = (size_t)((state * 0x9E3779B97F4A7C15u) >> 48);
-    for (; c->states[i]; i = (i + 1) % STATES) if (c->states[i] == state) return 1;
+    size_t i;
+    if (c->state_count > c->state_room / 2) {
+        const size_t room = c->state_room * 4;
+        uint64_t *more = room <= STATES_LAST ? calloc(room, sizeof(*more)) : NULL;
+        if (!more) return -1;
+        for (size_t k = 0; k < c->state_room; k++) {
+            if (!c->states[k]) continue;
+            for (i = (size_t)((c->states[k] * 0x9E3779B97F4A7C15u) >> 40) % room; more[i]; i = (i + 1) % room) {}
+            more[i] = c->states[k];
+        }
+        free(c->states);
+        c->states = more, c->state_room = room;
+    }
+    i = (size_t)((state * 0x9E3779B97F4A7C15u) >> 40) % c->state_room;
+    for (; c->states[i]; i = (i + 1) % c->state_room) if (c->states[i] == state) return 1;
     c->states[i] = state;
     c->state_count++;
     return 0;
@@ -410,11 +479,11 @@ static int seen(Check *c, uint32_t from, uint32_t to, uint32_t row)
  * backwards, and nothing asks it to (Model_SetSlotPlaybackDirection is only ever given 0 or 1). */
 static int plays(Check *c, int part, uint32_t from, uint32_t to, uint32_t row)
 {
-    while (!seen(c, from, to, row)) {
+    int known;
+    while (!(known = seen(c, from, to, row))) {
         const uint32_t *a = command(c, from), *b = command(c, to);
-        if (c->state_count > STATES / 2) return no(c, "its animation has too many turns");
         if (!a || !b) return ROWS_WRONG;
-        if (from != to && ((*b >> 24 & 0x7F) >= c->type_count || !key_there(c, *a) || !key_there(c, *b))) return ROWS_WRONG;
+        if (from != to && !turn_there(c, part, *a, *b)) return ROWS_WRONG;
         for (int steps = 0;; steps++) {
             const uint32_t *word = command(c, to);
             if (!word || steps > STEPS_MOST) return ROWS_WRONG; /* never a frame shown: the game would not come back */
@@ -424,10 +493,10 @@ static int plays(Check *c, int part, uint32_t from, uint32_t to, uint32_t row)
             if ((to = next_key(c, to + 1, &row)) == END) return ROWS_WRONG;
             if (to == NONE) return 1;
             if (from == to || (*command(c, to) >> 16 & 0xFF)) break; /* a frame between these two */
-            if (!key_there(c, *command(c, from)) || !key_there(c, *command(c, to)) || (*command(c, to) >> 24 & 0x7F) >= c->type_count) return ROWS_WRONG;
+            if (!turn_there(c, part, *command(c, from), *command(c, to))) return ROWS_WRONG;
         }
     }
-    return 1;
+    return known > 0 || no(c, "its animation has too many turns");
 }
 
 /* Every place a row can be begun at (Model_SeekSlotPartAnimation), and what follows. */
@@ -438,34 +507,42 @@ static int rows_play(Check *c)
         uint32_t count;
         if (first == NONE) continue;
         if (!command(c, first)) return ROWS_WRONG;
-        {   /* the key it begins with is written over, by the part's own kind of turn or as it is put back */
-            const uint32_t word = *command(c, first), kind = word >> 24 & 0x7F;
-            const int five = longer(c, part) || (kind < c->type_count && c->w[c->types + 1 + kind] & 0x100);
-            if (!take(c, c->keys + (size_t)(word & 0xFFFF), five ? 5 : 3, WRITTEN, "the first key of a row")) return 0;
-        }
         if (row == 1 && !plays(c, part, first, first, 1)) return 0; /* as it is loaded */
         count = *command(c, first - 1) & 0xFFFF;
         if (!c->lasts[row][part]) continue;
         for (uint32_t entry = 0, at = first; entry < count; entry++, at++) {
-            uint32_t stop = at, past = entry;
             const uint32_t *next;
-            for (;; stop++) {
-                if (!(next = command(c, stop + 1))) return ROWS_WRONG;
-                if (*next & 0x80000000u || ++past >= count) break;
-            }
-            if (!plays(c, part, at ? at - 1 : stop, at, row)) return 0;
+            if (!plays(c, part, at - 1, at, row)) return 0; /* a row has a word before it (rows_linked) */
             if (!(next = command(c, at + 1))) return ROWS_WRONG;
             if (*next & 0x80000000u) break;
         }
     }
+    /* The key a row begins with is written over: by what the turn before it came to, whichever row that is of, or as it is put
+     * back (Model_ControlSlotAnimation), which goes by the part's number. */
+    for (int part = 0; part < c->parts; part++) for (uint32_t row = 1; row < ROWS; row++) {
+        const uint32_t first = c->first[row][part];
+        if (first != NONE && !take(c, c->keys + (size_t)(*command(c, first) & 0xFFFF), c->sized[part] || longer(c, part) ? KEY : 3, WRITTEN, "the first key of a row"))
+            return 0;
+    }
     return 1;
+}
+
+/* What keeps a fight from coming to its end (Model_UpdateAnimatedBattle), as far as it shows here. */
+static void rows_missing(Check *c)
+{
+    static const char *const what[] = {[3] = "attack", [4] = "defense's attack", [6] = "falls"};
+    for (int row = 3; row <= 6; row++) {
+        unsigned longest = 0;
+        for (int part = 0; part < c->parts; part++) if (c->lasts[row][part] > longest) longest = c->lasts[row][part];
+        if (what[row] && !longest) odd(c, "its row %d (%s) is empty: a 3D battle waits for it", row, what[row]);
+    }
 }
 
 /* What the game keeps beside it: the keys a row's start covers, then a color for each normal (Model_AdvanceSlotLoad, 4). */
 static int work_area(Check *c)
 {
     size_t at = c->image_header ? section(c, c->image_header, 1) : END, first_row = 0, most;
-    if (at == END) at = c->image_header ? c->room : ((c->w[0] ? c->w[0] : 0xC000) + 3) / 4;
+    if (at == END) at = c->image_header ? c->room : ((size_t)(c->w[0] ? c->w[0] : 0xC000) + 3) / 4;
     most = 0;
     for (int row = 1; row < ROWS; row++) {
         size_t words = 0;
@@ -484,37 +561,45 @@ int ModelCheck_Data(const unsigned char *data, size_t bytes, size_t room, int pa
     Check c = {0};
     int sound = 0;
     c.why = why, c.why_size = why_size, c.pages = pages, c.normals = -1;
-    c.n = bytes / 4, c.room = room / 4;
+    c.n = bytes / 4, c.room = room / 4, c.bigger = bytes > RECORD_BYTES || pages > 0;
     if (why_size) why[0] = '\0';
     if (c.n < 64 || c.room < c.n) return no(&c, "too short for a model");
     c.w = malloc(c.n * 4);
     c.marks = calloc(c.room, 1);
-    c.states = calloc(STATES, sizeof(*c.states));
-    if (!c.w || !c.marks || !c.states) {
+    c.needs = calloc(c.n, 1);
+    c.states = calloc(c.state_room = STATES_FIRST, sizeof(*c.states));
+    if (!c.w || !c.marks || !c.needs || !c.states) {
         no(&c, "no memory left to look at it");
     } else {
         memcpy(c.w, data, c.n * 4);
-        c.units = c.w[3];
-        if (c.w[0] > bytes) no(&c, "it says it has %u bytes of model data, more than there are", c.w[0]);
-        else if (c.w[1]) no(&c, "its flags are not 0: it was worked on already");
-        else if (c.units < 3 || c.units > UNITS_MOST) no(&c, "it has %u units (3 to %d)", c.units, UNITS_MOST);
+        c.units = c.w[3], c.used = c.units & 0xFF; /* a byte of it */
+        if (c.used > UNITS_MOST) c.used = UNITS_MOST;
+        if (c.w[0] > bytes && c.bigger) no(&c, "it says it has %u bytes of model data, more than there are", c.w[0]);
+        else if (c.w[1] & 1) no(&c, "its flags say that it was worked on already");
+        else if (c.used < 3 || c.units > c.n || (c.bigger && c.units > UNITS_MOST)) no(&c, "it has %u units (3 to %d)", c.units, UNITS_MOST);
         else sound = headers(&c) && units(&c) && rows_built(&c) && rows_linked(&c) && rows_play(&c) && work_area(&c);
+        if (sound) {
+            if (c.w[0] > bytes) odd(&c, "it says it has %u bytes of model data, more than there are", c.w[0]);
+            if (c.units != c.used) odd(&c, "it has %u units, of which the game takes %u", c.units, c.used);
+            rows_missing(&c);
+            if (c.oddities > 1 && c.why_size) snprintf(c.why + strlen(c.why), c.why_size - strlen(c.why), " (and %d more)", c.oddities - 1);
+        }
     }
     free(c.w);
     free(c.marks);
+    free(c.needs);
     free(c.states);
     return sound;
 }
 
 #define SECTOR 2048
 #define BANK_SECTOR (224 - 96)      /* of the stages after the model data */
-#define SOUNDS_SECTOR (275 - 96)
 #define NOTES 32                    /* of a bank, all the disc's have as many */
 #define SOUND_LAST 0x1101           /* the last of the game's sounds, which a note takes the place of */
 
 int ModelCheck_Record(const unsigned char *data, size_t bytes, size_t room, int pages, char *why, size_t why_size)
 {
-    const unsigned char *bank = data + bytes + BANK_SECTOR * SECTOR, *sounds = data + bytes + SOUNDS_SECTOR * SECTOR;
+    const unsigned char *bank = data + bytes + BANK_SECTOR * SECTOR;
     uint32_t notes;
     if (!ModelCheck_Data(data, bytes, room, pages, why, why_size)) return 0;
     memcpy(&notes, bank, sizeof(notes));
@@ -528,11 +613,6 @@ int ModelCheck_Record(const unsigned char *data, size_t bytes, size_t room, int 
             snprintf(why, why_size, "note %u of its bank is sound %u, which the game does not have", (unsigned)i, key);
             return 0;
         }
-    }
-    for (int i = 0; i < 64 && sounds[4 * i]; i++) { /* row, note, and at what place of the row: the high bit for a voice */
-        if (sounds[4 * i] < ROWS && (sounds[4 * i + 3] & 0x80 || sounds[4 * i + 1] < NOTES)) continue;
-        snprintf(why, why_size, "sound %d of its rows is note %u of row %u", i, sounds[4 * i + 1], sounds[4 * i]);
-        return 0;
     }
     return 1;
 }

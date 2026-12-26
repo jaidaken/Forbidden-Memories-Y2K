@@ -236,6 +236,7 @@ typedef struct {
     int geometry;   /* sectors of model data of a model bigger than a record; 0 for a record */
     int pages;      /* its own texture pages, after the record's other stages */
     int sound;      /* looked over (Mods_SetModelCheck): 1 good, -1 not, 0 not yet */
+    int uses;       /* of a script's own file: how many have it (Mods_ModelFileDone) */
 } ModModel;
 static ModModel *models;
 static ModModel model_files[MODS_MODEL_FILES]; /* a script's own (Mods_ModelFile); a free one has no path */
@@ -2821,6 +2822,7 @@ static int look_over(int i, char *why, size_t why_size)
     ModModel *one = model_at(i);
     unsigned char *file;
     const size_t front = one ? (size_t)(one->geometry ? one->geometry : MODEL_STAGE0_SECTORS) * SECTOR : 0;
+    why[0] = '\0';
     if (!one || !one->path) return 0;
     if (one->sound || !model_check) {
         if (one->sound < 0) snprintf(why, why_size, "its model data is broken");
@@ -2834,6 +2836,7 @@ static int look_over(int i, char *why, size_t why_size)
     }
     one->sound = model_check(file, front, one->geometry ? MODEL_ARENA_SIZE : MODEL_ROOM, one->pages, why, why_size) ? 1 : -1;
     free(file);
+    if (one->sound > 0 && why[0]) say("model %s: %s", one->name ? one->name : one->path, why); /* odd, and no more */
     return one->sound > 0;
 }
 static int model_sound(int i)
@@ -2887,7 +2890,7 @@ int Mods_ModelFile(int mod, const char *file, char *why, size_t why_size)
     unsigned hash;
     if (mod < 0 || mod >= mod_count || !Paths_Contained(file) || snprintf(path, sizeof(path), "%s/%s", mods[mod].directory, file) >= (int)sizeof(path)) {
         snprintf(why, why_size, "%s is outside the mod", file);
-        return -1;
+        return MODS_MODEL_NONE;
     }
 #ifdef _WIN32
     handle = open(path, O_RDONLY | O_BINARY);
@@ -2896,33 +2899,65 @@ int Mods_ModelFile(int mod, const char *file, char *why, size_t why_size)
 #endif
     if (handle < 0 || fstat(handle, &info) || info.st_size <= 0) {
         if (handle >= 0) close(handle);
-        snprintf(why, why_size, "the mod has no file %s, nor has any mod a model of that name", file);
-        return -1;
+        snprintf(why, why_size, "the mod has no file %s", file);
+        return MODS_MODEL_NONE;
     }
     if ((uint64_t)info.st_size > (uint64_t)MODEL_RECORD_SECTORS * SECTOR || !(image = map_file(handle, (size_t)info.st_size))) {
         close(handle);
         snprintf(why, why_size, "%s is larger than a model's record (%d bytes), or cannot be read", file, MODEL_RECORD_SECTORS * SECTOR);
-        return -1;
+        return MODS_MODEL_REFUSED;
     }
     close(handle);
     hash = hash_bytes(2166136261u, image, (size_t)info.st_size);
     unmap_file(image, (size_t)info.st_size);
     for (int i = 0; i < MODS_MODEL_FILES; i++) {
-        const ModModel *one = &model_files[i];
+        ModModel *one = &model_files[i];
         if (!one->path) place = place < 0 ? i : place;
-        else if (one->mod == mod && !strcmp(one->path, path)) { place = i; break; } /* the same, or as it was before */
+        else if (one->mod == mod && !one->stale && one->hash == hash && one->size == (unsigned)info.st_size && !strcmp(one->path, path)) {
+            one->uses++;
+            return MODS_MODEL_FILE_FIRST + i;
+        }
     }
     if (place < 0) {
         snprintf(why, why_size, "the scripts have %d files of models already", MODS_MODEL_FILES);
-        return -1;
+        return MODS_MODEL_REFUSED;
     }
-    if (!model_files[place].path || model_files[place].hash != hash || model_files[place].size != (unsigned)info.st_size) {
-        memcpy(model_file_paths[place], path, strlen(path) + 1);
-        model_files[place] = (ModModel){.mod = mod, .base_set = 1, .path = model_file_paths[place], .size = (unsigned)info.st_size, .hash = hash};
+    memcpy(model_file_paths[place], path, strlen(path) + 1);
+    model_files[place] = (ModModel){.mod = mod, .base_set = 1, .path = model_file_paths[place], .size = (unsigned)info.st_size, .hash = hash, .uses = 1};
+    if (!look_over(MODS_MODEL_FILE_FIRST + place, why, why_size)) {
+        memset(&model_files[place], 0, sizeof(model_files[place]));
+        return MODS_MODEL_REFUSED;
     }
-    model_files[place].stale = 0;
-    if (!look_over(MODS_MODEL_FILE_FIRST + place, why, why_size)) return -1;
+    say("%s: the script has the model of %s (%08x)", mods[mod].id, file, hash);
     return MODS_MODEL_FILE_FIRST + place;
+}
+void Mods_ModelFileDone(int place)
+{
+    ModModel *one = place >= MODS_MODEL_FILE_FIRST ? model_at(place) : NULL;
+    if (one && one->path && --one->uses <= 0) memset(one, 0, sizeof(*one));
+}
+
+int Mods_ModelNamed(int mod, const char *name, int any, char *why, size_t why_size)
+{
+    const char *colon = any ? strchr(name, ':') : NULL;
+    int found = MODS_MODEL_NONE;
+    if (any) mod = -1;
+    if (colon) {
+        for (int i = 0; i < mod_count; i++)
+            if (strlen(mods[i].id) == (size_t)(colon - name) && !strncmp(mods[i].id, name, (size_t)(colon - name))) mod = i;
+        if (mod < 0) return MODS_MODEL_NONE;
+        name = colon + 1;
+    }
+    for (int i = 0; i < model_count; i++)
+        if (models[i].path && models[i].name && (mod < 0 || models[i].mod == mod) && !strcmp(models[i].name, name)) found = i;
+    if (found < 0) return found;
+    if (models[found].stale) snprintf(why, why_size, "the file of %s is not what it was as the game started", name);
+    else if (models[found].geometry) snprintf(why, why_size, "%s is bigger than a record: only a 3D battle draws it", name);
+    else if (!model_sound(found)) {
+        models[found].sound = 0; /* to hear why */
+        if (look_over(found, why, why_size)) return found;
+    } else return found;
+    return MODS_MODEL_REFUSED;
 }
 static void model_files_drop(int mod)
 {
@@ -7124,6 +7159,11 @@ static int script_model_file(void *context, const char *file, char *why, size_t 
 {
     return Mods_ModelFile((int)(owner(HOST(context)) - mods), file, why, why_size);
 }
+static int script_model_named(void *context, const char *name, int any, char *why, size_t why_size)
+{
+    return Mods_ModelNamed((int)(owner(HOST(context)) - mods), name, any, why, why_size);
+}
+static void script_model_done(void *context, int place) { (void)context, Mods_ModelFileDone(place); }
 static long script_limit_of(void *context, const char *name) { return limit_source ? host_limit(HOST(context), name) : -2; }
 
 static const MemoriesLuaView *lua_view;
@@ -7315,7 +7355,7 @@ static void lua_start_script(int i)
         .overlay_size = script_overlay_size, .draw_text = script_draw_text, .text_width = script_text_width,
         .area = script_area, .draw_text_px = script_draw_text_px, .text_width_px = script_text_width_px,
         .fill = script_fill, .subscribe = script_subscribe, .unsubscribe = script_unsubscribe, .view = &lua_view,
-        .model_file = script_model_file, .models = &lua_models, .owner = SCRIPT_MODELS_OWNER(i),
+        .model_named = script_model_named, .model_file = script_model_file, .model_done = script_model_done, .models = &lua_models, .owner = SCRIPT_MODELS_OWNER(i),
         .picture_new = script_picture_new, .sound_new = script_sound_new, .pad_take = script_pad_take,
         .menu_open = script_menu_open, .menu_height = script_menu_height, .hide_hud = script_hide_hud, .card_notes = script_card_notes,
         .card_tag = script_card_tag, .limit = script_limit_of,

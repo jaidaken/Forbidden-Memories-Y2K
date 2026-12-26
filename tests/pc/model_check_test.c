@@ -52,7 +52,8 @@ static void make(void)
 }
 
 static char why[200];
-static int check(void) { return ModelCheck_Data((const unsigned char *)w, sizeof(w), ROOM * 4, 0, why, sizeof(why)); }
+static int its_pages; /* a bigger model's, whose rule for pages is another */
+static int check(void) { return ModelCheck_Data((const unsigned char *)w, sizeof(w), ROOM * 4, its_pages, why, sizeof(why)); }
 static int failures;
 /* The model with `count` words of it changed, from `at` on: refused, with `says` in the reason. */
 static void wrong(const char *says, unsigned at, uint32_t value)
@@ -60,6 +61,13 @@ static void wrong(const char *says, unsigned at, uint32_t value)
     make();
     w[at] = value;
     if (check() || !strstr(why, says)) fprintf(stderr, "word %u as %08x: \"%s\", not \"%s\"\n", at, value, why, says), failures++;
+}
+/* What is only odd: taken, with `says` in what the log is told. */
+static void odd(const char *says, unsigned at, uint32_t value)
+{
+    make();
+    w[at] = value;
+    if (!check() || !strstr(why, says)) fprintf(stderr, "word %u as %08x: %s: \"%s\", not \"%s\"\n", at, value, "odd", why, says), failures++;
 }
 static void taken(const char *what)
 {
@@ -72,11 +80,9 @@ int main(int argc, char **argv)
     uint32_t seed = 1;
     make();
     taken("the model");
-    wrong("more than there are", 0, WORDS * 4 + 4);
     wrong("flags", 1, 1);
     wrong("sections' headers", 2, WORDS);
     wrong("over something else", 2, 3);
-    wrong("units", 3, 61);
     wrong("units", 3, 2);
     wrong("16 at most", plain, 17);
     wrong("without its sections", animated + 2, TO(WORDS));
@@ -88,18 +94,13 @@ int main(int argc, char **argv)
     wrong("a block of primitives: over", shared_block, polygons_block); /* round and round */
     wrong("leads nowhere", shared_block, 0);
     wrong("a primitive", polygons_block + 4, 1 << 16 | 2); /* it would never be given what draws it */
-    wrong("a kind the game does not know", polygons_block + 3, 0);
-    wrong("a kind the game does not know", polygons_block + 3, 0x05000000);
-    wrong("a kind the game does not know", polygons_block + 3, 0x0082000D);
-    wrong("a kind the game does not know", polygons_block + 4, TOP | 1 << 16 | 1);
+    wrong("of another length", polygons_block + 4, TOP | 1 << 16 | 1);
     wrong("polygons: outside", polygons_block + 4, TOP | 0x7FFF << 16 | 2);
     wrong("polygons: outside", polygons_block + 5, WORDS);
 
     wrong("corner", plain_records + 3, 0xFFFFu << 16);
     wrong("corner", plain_records + 4, 0xFFFFu);
-    wrong("texture page 9 of row 1", plain_records + 1, 0x0019u << 16);
     wrong("texture page", plain_records + 1, 0x041Au << 16);   /* a bank of its own */
-    wrong("texture page", plain_records + 1, 0x009Du << 16);   /* eight bits, half of it on the next one */
     wrong("past the end", shared_block + 5, 0x10000);
     wrong("past the end", shared_block + 6, 0x7FFFFFFF);
     wrong("work area of shared corners: outside", shared_block + 7, 500);
@@ -107,7 +108,6 @@ int main(int argc, char **argv)
     wrong("no places", polygons_block + 3, 0xD);
     wrong("twice", shared_block + 11, 0x01800015);
     wrong("places for", places, 61);
-    wrong("worked out already", places + 1, 1);
     wrong("hangs on", places + COORDINATE_PARENT, places + 1); /* on itself */
     wrong("hangs on", places + COORDINATE_PARENT, places + 2);
     wrong("outside its place", picture_block + 5, 256 << 16 | 0);
@@ -166,6 +166,16 @@ int main(int argc, char **argv)
     PUT(721, 0x80020018, 0x80000001, 0x80000007, 0x00080008, 0x00080003, 0x80020018, 0x80000018);
     w[700] = 0x80000002;
     taken("twenty keys");
+    /* A row's first key is written over by the turn before it, and with a size where that turn has one: five words, not three. */
+    make();
+    PUT(kinds, TOP | 2, 0x03002019, 0x03002119);
+    w[commands + 1] = 0x00040000 | (places - 3 - keys);
+    taken("a key right before the places");
+    make();
+    PUT(kinds, TOP | 2, 0x03002019, 0x03002119);
+    w[commands + 1] = 0x00040000 | (places - 3 - keys);
+    w[commands + 6] = 0x01080008, w[commands + 7] = 0x01080003;
+    if (check() || !strstr(why, "first key of a row")) fprintf(stderr, "a longer key over it: \"%s\"\n", why), failures++;
     /* A row of no time at all: the game would look for a frame to show for good. */
     make();
     w[commands + 1] = 0, w[commands + 2] = 5, w[commands + 6] = 8, w[commands + 7] = 3;
@@ -179,14 +189,72 @@ int main(int argc, char **argv)
     if (ModelCheck_Data((const unsigned char *)w, 0, ROOM * 4, 0, why, sizeof(why))) failures++;
     /* Too little of a file, and texture pages of its own. */
     if (ModelCheck_Data((const unsigned char *)w, 40, ROOM * 4, 0, why, sizeof(why))) failures++;
+    wrong("of no kind", polygons_block + 3, 0);
+    /* What the game passes over, or that only looks wrong. */
+    odd("more than there are", 0, WORDS * 4 + 4);
+    odd("is said to be worked out", places + 1, 1);
+    odd("page 9 of row 1", plain_records + 1, 0x0019u << 16);
+    odd("page 14 of row 1", plain_records + 1, 0x009Eu << 16);
+    odd("page 10 of row 0", plain_records + 1, 0x000Au << 16);
+    odd("passes over", shared_block + 11, 0x05000015);
+    odd("passes over", shared_block + 11, 0x0101FFFF);
+    odd("does not draw", shared_block + 11, 0x01000011);
+    odd("does not draw", polygons_block + 3, 0x0084000D);
+    odd("row 3 (attack) is empty", 1, 2); /* flags that nobody reads */
+    odd("row 3 (attack) is empty", plain_records + 1, 0x009Du << 16); /* eight bits in the last column: its left half is there */
+    wrong("worked on already", 1, 3);
+    make(); /* polygons that no driver draws are moved all the same, and need no corners */
+    w[shared_block + 11] = 0x01000011, w[shared_records + 3] = 0xFFFFFFFF;
+    taken("corners of what is not drawn");
+    w[shared_block + 13] = WORDS;
+    if (check() || !strstr(why, "polygons: outside")) fprintf(stderr, "moved outside: \"%s\"\n", why), failures++;
+    make(); /* two units with one empty block */
+    w[3] = 5, w[6] = w[7] = 720, w[places] = 3;
+    PUT(720, 0xFFFFFFFF, plain, TOP);
+    taken("one empty block for two");
+    w[7] = polygons_block;
+    if (check() || !strstr(why, "over something else")) fprintf(stderr, "one block of polygons for two: \"%s\"\n", why), failures++;
+    w[7] = 720, w[720] = polygons_block;
+    if (check()) fprintf(stderr, "polygons behind an empty block, for two\n"), failures++;
+    make(); /* a picture and a palette of no size, and a palette where the game puts it itself */
+    w[picture_block + 6] = 16, w[picture_block + 9] = 16;
+    taken("a picture of no size");
+    w[picture_block + 8] = 248 << 16 | 5, w[picture_block + 9] = 1 << 16 | 16;
+    taken("a palette elsewhere");
+    w[picture_block + 9] = 8 << 16, w[picture_block + 10] = WORDS - 2 - (pixels + 64); /* no width: a color of each row is written */
+    if (check() || !strstr(why, "past the end")) fprintf(stderr, "a palette of no width: \"%s\"\n", why), failures++;
+    /* A second animation, whose own numbers nobody would look at. */
+    make();
+    w[first_block] = 720;
+    PUT(720, 0xFFFFFFFF, animated, TOP | 1, 0x03800000, TOP | 1 << 16 | 8, 0x04000001, 1 << 16 | 7, 0, 0xFFFF1000, 0, 0, 1);
+    w[5] = 80;
+    if (check() || !strstr(why, "two animations")) fprintf(stderr, "a second animation: \"%s\"\n", why), failures++;
+    /* Its own, but not of one block with the places: the header is a section shorter for all who draw by it. */
+    make();
+    w[plain] = 3, w[plain + 1] = TO(plain_records), w[plain + 2] = TO(corners), w[plain + 3] = TO(places); /* the places in the place of the normals */
+    w[plain + 4] = 0, w[headers] = 5;
+    if (check() || !strstr(why, "that its parts' places are taken from")) fprintf(stderr, "a section short: \"%s\"\n", why), failures++;
+    make();
+    w[polygons_block + 1] = animated, w[polygons_block + 3] = 0x00800001;
+    if (check() || !strstr(why, "shares a header")) fprintf(stderr, "the animation's header: \"%s\"\n", why), failures++;
+    make(); /* more units than the game takes: it finds the blocks of the others, and no more */
+    w[3] = 256 + 3;
+    if (check() || !strstr(why, "over something else")) fprintf(stderr, "many units: \"%s\"\n", why), failures++; /* their list runs over the headers here */
+    /* Pages of a bigger model: its own are there, and no others. */
+    make();
+    its_pages = 1;
+    wrong("page 9 of row 1", plain_records + 1, 0x0019u << 16);
+    wrong("texture page", plain_records + 1, 0x009Fu << 16);
+    wrong("more than there are", 0, WORDS * 4 + 4);
+    its_pages = 0;
     make();
     w[plain_records + 1] = 0x001E0000;
-    if (check() || !ModelCheck_Data((const unsigned char *)w, sizeof(w), ROOM * 4, 1, why, sizeof(why))) fprintf(stderr, "page 14: %s\n", why), failures++;
+    if (!ModelCheck_Data((const unsigned char *)w, sizeof(w), ROOM * 4, 1, why, sizeof(why))) fprintf(stderr, "page 14: %s\n", why), failures++;
     {   /* a whole record: its bank's notes and its rows' sounds */
         static unsigned char record[sizeof(w) + 180 * 2048];
         unsigned char *const bank = record + sizeof(w) + 128 * 2048, *const sounds = record + sizeof(w) + 179 * 2048;
         static const struct { int bank; unsigned at; unsigned char value; const char *says; } bad[] = {
-            {1, 0, 33, "33 notes"}, {1, 3, 0x80, "notes"}, {1, 9, 0x12, "which the game does not have"}, {0, 0, 10, "of row 10"}, {0, 1, 32, "note 32"}};
+            {1, 0, 33, "33 notes"}, {1, 3, 0x80, "notes"}, {1, 9, 0x12, "which the game does not have"}};
         make();
         memcpy(record, w, sizeof(w));
         bank[0] = 2, bank[8] = 0x01, bank[9] = 0x11, bank[10] = bank[11] = 0xFF;

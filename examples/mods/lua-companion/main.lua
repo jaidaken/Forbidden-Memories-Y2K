@@ -7,7 +7,7 @@ function frame()
     local state, card = yfm.state, yfm.setting("card")
     if not model.field() then return end -- no duel, or another screen of it
     if state.monster and state.card ~= card then
-        model.free(state.monster)
+        if model.has(state.monster) then model.free(state.monster) end
         state.monster = nil
     end
     if state.card ~= card then
@@ -17,10 +17,15 @@ function frame()
         if not state.monster then yfm.log("card %d: %s", card, why) end
     end
     if not state.monster then return end
+    if not model.has(state.monster) then -- a load may not have it back: another of the mods had taken all there were
+        state.monster, state.card = nil, nil
+        return
+    end
     state.yaw = (state.yaw + 8) % 4096 -- 4096 is a whole turn
     model.draw(state.monster, { stand = true, x = 0, y = 0, z = 0, yaw = state.yaw, scale = yfm.setting("size") })
 end
 
 yfm.after("damage", function(e)
-    if yfm.state.monster and e.side == 1 and e.amount > 0 then model.play(yfm.state.monster, "attack", 100, true) end
+    local monster = yfm.state.monster
+    if monster and model.has(monster) and e.side == 1 and e.amount > 0 then model.play(monster, "attack", 100, true) end
 end)

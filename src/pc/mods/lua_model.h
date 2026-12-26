@@ -12,8 +12,8 @@
 
 /* The service's calls of the same names, and what the game's side adds to them. */
 typedef struct MemoriesLuaModels {
-    int (*find)(int card, const char *name); /* the model of a card, or of a mod's "models" by name; 0 for none */
-    int (*of_file)(int place); /* the model of Mods_ModelFile's place */
+    int (*find)(int card); /* the model of a card, 0 for none */
+    int (*of_mod)(int place); /* the model at a place of Mods_ModelNamed or Mods_ModelFile */
     int (*load)(int owner, int model, int stance);
     int (*picture)(int owner, const uint8_t *texels, const uint16_t *colors, int w, int h);
     int (*card_picture)(int owner, int card, int *w, int *h);
