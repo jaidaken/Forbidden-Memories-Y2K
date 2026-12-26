@@ -1140,6 +1140,12 @@ def facts(lines: list[str] | Path, *keys: str) -> dict[str, str]:
 MOD_FACTS = ("mod-set", "mod-settings", "mod-signature", "data-signatures", "mods")
 
 
+def lines_put_together(log: str) -> str:
+    """The game's log without the lines that name the disc's files. Those come through stdout, which is written when its
+    buffer is full or the game says so: at times in the middle of a line of stderr, which goes to the same file."""
+    return re.sub(r"\\DATA\\\S+ --> [0-9a-f]+\n", "", log)
+
+
 def differs(text: str) -> list[str]:
     return re.findall(r"memories-pc: replay: differs: (.*)", text)
 
@@ -1188,7 +1194,7 @@ def mods_follow_the_replay(work: Path, fixtures: Path) -> Path:
     assert header["mod_signature"] == recorded["mod-signature"] and "cards" in header["data_signatures"], header
     # What hashing the mods cost is said on the line that begins the recording (about 0.2 ms here; no limit is tested:
     # a loaded machine would make it flaky, and notes/replays.md has the measure).
-    log = (work / "mods-boot" / "game.log").read_text(encoding="utf-8", errors="replace")
+    log = lines_put_together((work / "mods-boot" / "game.log").read_text(encoding="utf-8", errors="replace"))
     began = re.search(r"record: recording to .+? from boot \(the mods hashed in ([0-9.]+) ms(?:, their data copied in [0-9.]+ ms)?\)", log)
     assert began and float(began.group(1)) >= 0.0, "the line that begins the recording does not say how long the mods took"
     print(f"player_replay_test: the recording began with its mods hashed in {began.group(1)} ms")
@@ -1391,7 +1397,7 @@ def mods_from_a_state(work: Path, fixtures: Path) -> None:
     assert "start state start.state" in lines
     assert re.search(r"audio-replace=[0-9a-f]{8}/look/1\.0", recorded["mod-set"]), recorded
     assert "mod.yamyi-mods.drop_rows=7" in recorded["mod-settings"].split(), recorded
-    log = (work / "mods-state" / "game.log").read_text(encoding="utf-8", errors="replace")
+    log = lines_put_together((work / "mods-state" / "game.log").read_text(encoding="utf-8", errors="replace"))
     began = re.search(r"record: recording to .+? from a state taken at VBlank \d+ \(the mods hashed in ([0-9.]+) ms(?:, their data copied in [0-9.]+ ms)?\)", log)
     assert began and float(began.group(1)) >= 0.0, "the line that begins the recording does not say how long the mods took"
     viewer = work / "mods-state-viewer"
