@@ -69,6 +69,7 @@
 #include "pc/memory.h" /* the mods' packet area */
 #include "pc/mods/mods.h"
 #include "pc/platform/platform.h"
+#include "pc/render/gpu_model.h"
 #include "pc/render/packets.h"
 #include "pc/render/soft_gpu.h"
 #include "pc/sdk/disc.h"
@@ -137,6 +138,7 @@ typedef struct {
     ModelSlot slot;
     int speed;       /* the slot's own playback_speed */
     unsigned moved;  /* the pass its animation last moved on in */
+    int fought;      /* its records may not be as they were loaded: an attack's module had them (ModelService_Effect) */
     int drawn;       /* since it last moved: `still` and `sequences` are how it was before */
     GsCOORDUNIT still[MODEL_SLOT_UNIT_COUNT];
     ModelSlotPart sequences[MODEL_SLOT_PART_COUNT];
@@ -177,6 +179,7 @@ static Model *model_of(int owner, int handle)
 int ModelService_Owner(const char *mod_id)
 {
     int i;
+    GpuModel_Want();
     for (i = 0; mod_id && i < Mods_Count(); i++) {
         if (!strcmp(Mods_Id(i), mod_id)) {
             return i;
@@ -376,6 +379,7 @@ static void keep_textures(Model *model)
     bank_put(bank, BLOCK_X, BLOCK_Y, BLOCK_W, BLOCK_H, scratch_pixels);
     store_rect(ROW_X, ROW_Y, ROW_W, 1, scratch_pixels);
     bank_put(bank, ROW_X, ROW_Y, ROW_W, 1, scratch_pixels);
+    SoftGpu_BankWritten(bank_of((int)(model - models)));
 }
 
 /* Put the game's staging buffer and its pixels back. */
@@ -458,6 +462,8 @@ static int fill(Model *model, int id, int position)
     if (!record) {
         return 0;
     }
+    GpuModel_Forget((int)(model - models));
+    model->fought = 0;
     sectors = read_record(id, 0, RECORD_SECTORS, record);
     if (sectors == RECORD_SECTORS) {
         kept = gModel_aSlots[0];
@@ -549,6 +555,7 @@ int ModelService_Picture(int owner, const uint8_t *texels, const uint16_t *color
         memcpy(words + (size_t)row * SOFT_GPU_WIDTH + x, texels + (size_t)row * wide, (size_t)wide);
     }
     bank_put(words, x, PICTURE_H, 256, 1, colors);
+    SoftGpu_BankWritten(bank);
     pictures[entry].w = w;
     pictures[entry].h = h;
     return handle;
@@ -857,29 +864,24 @@ static void place(ModelSlot *slot, int x, int y, int z, int yaw, int scale, int 
 
 /* The bank's palettes once more, every color but the clear one marked to
  * blend (soft_gpu.h: the hardware blends only texels that have bit 15). */
-static void solid_palettes(u16 *bank)
+static void solid_palettes(int which)
 {
-    int from, x, y;
+    u16 *bank = SoftGpu_Bank(which), color;
+    int from, x, y, changed = 0;
     for (from = 0; from < 2; from++) {
         for (y = PALETTES_Y; y < PALETTES_Y + PALETTES_H; y++) {
             const u16 *colors = bank + (size_t)y * SOFT_GPU_WIDTH + (from ? ROW_X : BLOCK_X);
             u16 *solid = bank + (size_t)(y + SOLID_DOWN) * SOFT_GPU_WIDTH + SOLID_X + from * 0x100;
             for (x = 0; x < 0x100; x++) {
-                solid[x] = colors[x] ? colors[x] | 0x8000u : 0;
+                color = colors[x] ? colors[x] | 0x8000u : 0;
+                changed |= solid[x] ^ color;
+                solid[x] = color;
             }
         }
     }
-}
-
-/* A palette word's own place, or that of its solid copy. */
-static u32 solid_clut(u32 clut)
-{
-    u32 x = (clut & 0x3F) * 16, y = clut >> 6 & 0x1FF;
-    if (y < PALETTES_Y || y >= PALETTES_Y + PALETTES_H || !(x < 0x100 || (x >= ROW_X && x < ROW_X + 0x100))) {
-        return clut;
+    if (changed) {
+        SoftGpu_BankWritten(which);
     }
-    x = SOLID_X + (x >= ROW_X ? 0x100 : 0) + (x & 0xFF);
-    return (y + SOLID_DOWN) << 6 | x >> 4;
 }
 
 /* Point a run of freshly sorted packets at a model's texture bank: bits
@@ -887,7 +889,7 @@ static u32 solid_clut(u32 clut)
  * hardware ignores and retail always leaves zero. The page word is the second
  * corner's texture word; the palette word, the first's, needs nothing,
  * because a bank holds the palettes at their own coordinates too, but for a
- * model that blends (`solid`). */
+ * model that blends (`solid`): then it names the solid copy (solid_palettes). */
 static void stamp_bank(const u32 *from, const u32 *to, int bank, int fade, int solid)
 {
     while (from < to) {
@@ -906,7 +908,7 @@ static void stamp_bank(const u32 *from, const u32 *to, int bank, int fade, int s
                     }
                     index++;
                     if (corner == 0 && solid) {
-                        ((u32 *)from)[index] = (from[index] & 0xffffu) | solid_clut(from[index] >> 16) << 16;
+                        ((u32 *)from)[index] = (from[index] & 0xffffu) | GpuModel_SolidClut(from[index] >> 16) << 16;
                     } else if (corner == 1) {
                         ((u32 *)from)[index] |= (u32)SOFT_GPU_BANK_TPAGE(bank) << 16;
                     } else if (corner == 2) {
@@ -926,10 +928,18 @@ static void stamp_bank(const u32 *from, const u32 *to, int bank, int fade, int s
 
 /* The pixels the packets of a run cover. This is the only thing that answers
  * "how big is this model": its parts say where its joints are, not how far
- * its skin reaches, and Korogashi is one big ball around a single joint. */
-static void measure(const u32 *from, const u32 *to, ModelBounds *out)
+ * its skin reaches, and Korogashi is one big ball around a single joint.
+ * `posed`: with them, the polygons of a model the GPU draws, which are no
+ * packets (gpu_model.h). */
+static void measure(const u32 *from, const u32 *to, int posed, ModelBounds *out)
 {
     int top = 0x7fff, bottom = -0x7fff, left = 0x7fff, right = -0x7fff;
+    if (posed) {
+        left = GpuModel_Bound(GPU_MODEL_LEFT);
+        top = GpuModel_Bound(GPU_MODEL_TOP);
+        right = GpuModel_Bound(GPU_MODEL_RIGHT);
+        bottom = GpuModel_Bound(GPU_MODEL_BOTTOM);
+    }
     while (from < to) {
         unsigned words = *from >> 24, at = 1;
         while (at <= words) {
@@ -1252,7 +1262,11 @@ static void draw_slot(Model *model)
  * GTE's Z factors instead put a monster's parts four to an entry, and parts
  * sharing an entry draw in the order they were sorted rather than by depth:
  * limbs and cloth showed through the body and flickered as the animation
- * carried them across entries. */
+ * carried them across entries.
+ *
+ * Where the GPU draws models (gpu_model.h) the drivers leave the polygons out,
+ * their room in the packets all the same, and markers go into the scratch table
+ * for them, among what the effects sorted there. */
 /* One part of a model's packets sorted in the scratch area and moved to the
  * game's buffer; 0, and none of it in the table, when it did not fit. */
 static int sort_apart(void (*part)(Model *), Model *model)
@@ -1275,7 +1289,7 @@ static int sort(Model *model, const ModelPose *pose, GsOT *into, ModelBounds *dr
     GsOT *live = gGraphics_apOrderingTables[2];
     u32 *entry, *last, first, end;
     Room room;
-    int nearest, at = pose->depth, bank = bank_of((int)(model - models));
+    int nearest, at = pose->depth, bank = bank_of((int)(model - models)), gpu = 0, posed = 0;
 
     if (!room_begin(&room, model, pose->leave_out)) {
         return 0;
@@ -1283,13 +1297,26 @@ static int sort(Model *model, const ModelPose *pose, GsOT *into, ModelBounds *dr
     from = (const u32 *)(uintptr_t)gGraphics_pPacketWorkCursor;
     end = scratch_table();
     gGraphics_apOrderingTables[2] = (GsOT *)(scratch + TABLE_AT);
+    if (pose->blend && SoftGpu_Bank(bank)) {
+        solid_palettes(bank);
+    }
     if (room.moves && !sort_apart(draw_slot, model)) {
         gGraphics_apOrderingTables[2] = live;
         say("card %d left out: its polygons did not fit, and no packet area", model->id);
         return 0;
     }
     if (!room.moves) {
+        /* Not what is to be moved: a marker's pose knows its polygons' place. */
+        gpu = GpuModel_Begin((int)(model - models), bank, within(pose->fade, 0, 255), pose->blend != 0,
+                             !model->fought ? GPU_MODEL_AS_TAKEN
+                             : effect.model && (model == effect.model || model == effect.target) ? GPU_MODEL_WRITTEN
+                                                                                                 : GPU_MODEL_WAS_WRITTEN,
+                             (u32)(uintptr_t)model->arena, ARENA_SIZE);
         draw_slot(model);
+        if (gpu) {
+            posed = GpuModel_End();
+            posed = posed < 0 ? 0 : posed; /* bytes of the packets that are not there */
+        }
     }
     if (model == effect.model) {
         if (room.moves) {
@@ -1301,10 +1328,16 @@ static int sort(Model *model, const ModelPose *pose, GsOT *into, ModelBounds *dr
     }
     gGraphics_apOrderingTables[2] = live;
     took(model, (u32)(uintptr_t)from);
+    if (posed) {
+        GpuModel_Link((u32)(uintptr_t)scratch, TAGS_BYTES / 4, end);
+    }
     last = flatten(end, &first, &nearest);
     if (!last) {
         room_end(&room, 1);
         return 1;
+    }
+    if (posed && GpuModel_Bound(GPU_MODEL_NEAREST) < nearest) {
+        nearest = GpuModel_Bound(GPU_MODEL_NEAREST); /* a marker lies at its farthest polygon's */
     }
     if (at < 0) {
         at = nearest / 4 - pose->nearer;
@@ -1313,13 +1346,14 @@ static int sort(Model *model, const ModelPose *pose, GsOT *into, ModelBounds *dr
     entry = (u32 *)into->org + at;
     *last = (*last & ~LINK_MASK) | (*entry & LINK_MASK);
     *entry = (*entry & ~LINK_MASK) | first;
-    if (pose->blend && SoftGpu_Bank(bank)) {
-        solid_palettes(SoftGpu_Bank(bank));
-    }
+    from += posed / 4;
     stamp_bank(from, (const u32 *)(uintptr_t)gGraphics_pPacketWorkCursor, bank, within(pose->fade, 0, 255),
                pose->blend != 0);
+    if (gpu) {
+        GpuModel_Compare();
+    }
     if (drawn) {
-        measure(from, (const u32 *)(uintptr_t)gGraphics_pPacketWorkCursor, drawn);
+        measure(from, (const u32 *)(uintptr_t)gGraphics_pPacketWorkCursor, posed, drawn);
         drawn->nearest = nearest;
     }
     room_end(&room, 1);
@@ -1413,7 +1447,7 @@ int ModelService_Bounds(int owner, int handle, const ModelPose *pose, ModelBound
     gGraphics_apOrderingTables[2] = (GsOT *)(scratch + TABLE_AT);
     draw_slot(model);
     gGraphics_apOrderingTables[2] = live;
-    measure((const u32 *)(uintptr_t)packets, (const u32 *)(uintptr_t)gGraphics_pPacketWorkCursor, out);
+    measure((const u32 *)(uintptr_t)packets, (const u32 *)(uintptr_t)gGraphics_pPacketWorkCursor, 0, out);
     took(model, packets);
     flatten(end, &first, &out->nearest);
     room_end(&room, 0);
@@ -1964,9 +1998,14 @@ int ModelService_Effect(int owner, int handle, int target, int x, int z)
         bank_put(bank, SHEET_X + (i / 16) * 0x40, (i % 16) * 0x10, 0x40, 0x10,
                  (const u16 *)(effect_sheet + (i + 1) * SECTOR));
     }
+    SoftGpu_BankWritten(bank_of((int)(model - models)));
     memset(&effect, 0, sizeof(effect));
     effect.model = model;
     effect.target = at;
+    model->fought = 1;
+    if (at) {
+        at->fought = 1; /* its slot is lent to the module, which may write in its arena too */
+    }
     effect.owner = owner;
     effect.x = x;
     effect.z = z;
