@@ -3953,7 +3953,9 @@ void Model_DrawSlot(s32 index)
     if (begun < 0) {
         return;
     }
+    BattleModels_Deep(index, 1);
     sort_slot(index);
+    BattleModels_Deep(index, 0);
     BattleModels_EndSort(begun, saved);
 }
 #endif

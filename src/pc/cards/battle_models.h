@@ -32,6 +32,11 @@
  * packet area (pc/memory.h) in a frame whose shared buffer might not hold both
  * and what comes after them: a mod's may have many more polygons than any of
  * the disc's, and nothing else looks.
+ * BattleModels_Deep: around the drawing between those, with a mod's model in
+ * either slot. The game sorts these slots with a step of one in a table of
+ * 4096 entries, where the disc's models never reach, and what is further off
+ * would be written past it. It gets a table of all the 16384 depths there are
+ * for that long, and what is behind the game's last entry goes into that one.
  * BattleModels_Insufficient: Model_HasInsufficientBufferSpace for such a
  * slot, or -1 for another. BattleModels_State: the arenas in a save state.
  * BattleModels_Watch: after Model_UpdateAnimatedBattle's step. A fight with a
@@ -55,6 +60,7 @@ int BattleModels_Image(int clut, int slot, int x, int y, int w, int h);
 void BattleModels_BeginFrame(void);
 int BattleModels_BeginSort(int index, s32 *saved);
 void BattleModels_EndSort(int begun, s32 saved);
+void BattleModels_Deep(int index, int begin);
 int BattleModels_Insufficient(int index, int type);
 void BattleModels_State(struct MemoriesState *state);
 void BattleModels_Watch(void);

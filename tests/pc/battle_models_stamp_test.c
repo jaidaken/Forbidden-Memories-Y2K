@@ -33,6 +33,7 @@ u8 gGraphics_bPacketBufferIndex, gGraphics_abPacketBuffers[2 * GRAPHICS_PACKET_B
 s8 gModel_bPresentationPhase;
 static int step = 2;
 s32 Model_GetFrameStep(void) { return step; }
+GsOT *G32 gGraphics_apOrderingTables[4];
 static u32 area[0x40000], area_taken;
 static int no_area;
 int Memories_MapModPackets(void) { return !no_area; }
@@ -197,6 +198,45 @@ static void beside(void)
     gGraphics_bPacketBufferIndex = 0;
 }
 
+/* A model that reaches further than the game's table: its packets are all there, the furthest first, in the last entry. */
+static void deep(void)
+{
+    static u32 tags[0x1000 + 1], packets[5][2];
+    static const unsigned at[5] = {5, 0x1000, 0x3FFF, 0x3FFF, 0xFFF};
+    static const int order[5] = {3, 2, 1, 4, -1}; /* of the last entry; what was there comes after */
+    GsOT table = {0};
+    u32 link;
+    int k;
+    for (int i = 0; i < 0x1000; i++) tags[i] = i ? (u32)(uintptr_t)&tags[i - 1] & LINK : LINK;
+    tags[0x1000] = 0x12345678u;
+    table.length = 14, table.org = (GsOT_TAG *)tags;
+    gGraphics_apOrderingTables[2] = &table;
+    gModel_aSlots[0].is_active = 1, gModel_aSlots[0].model_id = CARDS_MODEL_MOD_FIRST, gModel_aSlots[1].model_id = 3;
+    gGraphics_pPacketWorkCursor = (s32)(uintptr_t)packets;
+    BattleModels_Deep(0, 1);
+    EXPECT((u32 *)table.org != tags);
+    for (k = 0; k < 5; k++) { /* as a driver adds one */
+        u32 *entry = (u32 *)table.org + at[k];
+        packets[k][0] = 1u << 24 | (*entry & LINK);
+        *entry = (*entry & ~LINK) | ((u32)(uintptr_t)packets[k] & LINK);
+    }
+    BattleModels_Deep(0, 0);
+    EXPECT((u32 *)table.org == tags && tags[0x1000] == 0x12345678u);
+    link = tags[0xFFF];
+    for (k = 0; order[k] >= 0; k++) {
+        EXPECT((link & LINK) == ((u32)(uintptr_t)packets[order[k]] & LINK));
+        link = packets[order[k]][0];
+        EXPECT(link >> 24 == 1);
+    }
+    EXPECT((link & LINK) == ((u32)(uintptr_t)&tags[0xFFE] & LINK)); /* and on through the table */
+    EXPECT((tags[5] & LINK) == ((u32)(uintptr_t)packets[0] & LINK) && (packets[0][0] & LINK) == ((u32)(uintptr_t)&tags[4] & LINK));
+    gModel_aSlots[0].model_id = 3; /* two of the disc's: the game's own table */
+    BattleModels_Deep(0, 1);
+    EXPECT((u32 *)table.org == tags);
+    BattleModels_Deep(0, 0);
+    EXPECT((u32 *)table.org == tags);
+}
+
 static int steps_until_out(int most)
 {
     for (int i = 1; i <= most; i++) {
@@ -242,6 +282,7 @@ int main(void)
     stamped(0);   /* bank 17 */
     stamped(1);   /* bank 18 */
     beside();
+    deep();
     watched();
     if (failures) return 1;
     puts("battle_models_stamp_test: ok");

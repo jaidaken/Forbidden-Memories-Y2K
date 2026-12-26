@@ -10,6 +10,7 @@
 #include "psyq/libgte.h"
 #include "psyq/libgpu.h"
 #include "psyq/libgs.h"
+#include "game/graphics_frame_buffer.h"
 #include "game/main.h"
 #include "game/model.h"
 #include "game/model_slot_getters.h"
@@ -19,6 +20,7 @@
 #include <stdint.h>
 #include <string.h>
 
+extern GsOT *G32 gGraphics_apOrderingTables[4];
 extern s32 gGraphics_pPacketWorkCursor;   /* GsSetWorkBase's cursor */
 extern u8 gGraphics_bPacketBufferIndex;    /* the frame's half of the packet buffers */
 
@@ -345,6 +347,49 @@ static void shared_end(s32 saved)
     const u32 used = area_used + ((u32)gGraphics_pPacketWorkCursor - area_start);
     if (Memories_ModPacketsUsed() == area_top && used <= area_top) Memories_SetModPacketsUsed(used);
     gGraphics_pPacketWorkCursor = saved;
+}
+
+/* --- a model that reaches far away ------------------------------------------ */
+
+#define DEPTHS 0x4000u                    /* all that the GTE's average gives */
+#define TABLE 0x1000u                     /* the entries of the game's table 2 */
+#define LINK 0x00FFFFFFu
+
+void BattleModels_Deep(int index, int begin)
+{
+    static u32 wide[DEPTHS];
+    static u32 *own, first; /* the game's entries, and where this drawing's packets begin */
+    GsOT *table;
+    u32 i, chain;
+    if (begin) {
+        own = NULL;
+        if (index < 0 || index > 1 || !gModel_aSlots[index].is_active || !(mods_model(0) || mods_model(1))) return;
+        table = gGraphics_apOrderingTables[2];
+        if (!table || !table->org) return;
+        own = (u32 *)table->org;
+        first = (u32)gGraphics_pPacketWorkCursor;
+        memcpy(wide, own, TABLE * sizeof(*wide));
+        for (i = TABLE; i < DEPTHS; i++) wide[i] = LINK;
+        table->org = (GsOT_TAG *)wide;
+        return;
+    }
+    if (!own) return;
+    gGraphics_apOrderingTables[2]->org = (GsOT_TAG *)own;
+    chain = wide[TABLE - 1] & LINK; /* the furthest is drawn first */
+    for (i = TABLE; i < DEPTHS; i++) {
+        u32 at = wide[i] & LINK, *packet;
+        if (at == LINK) continue;
+        for (;;) { /* links are the low 24 bits of an address */
+            packet = (u32 *)(uintptr_t)(first + ((at - first) & LINK));
+            if ((*packet & LINK) == LINK) break;
+            at = *packet & LINK;
+        }
+        *packet = (*packet & ~LINK) | chain;
+        chain = wide[i] & LINK;
+    }
+    wide[TABLE - 1] = (wide[TABLE - 1] & ~LINK) | chain;
+    memcpy(own, wide, TABLE * sizeof(*wide));
+    own = NULL;
 }
 
 /* --- a fight that does not end ---------------------------------------------- */
