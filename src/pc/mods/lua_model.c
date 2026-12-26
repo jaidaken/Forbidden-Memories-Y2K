@@ -196,6 +196,7 @@ static int in_pass(lua_State *L, const MemoriesLuaModels *service, int view)
 {
     MemoriesLua *lua = lua_of(L);
     Script *s;
+    if (MemoriesLua_InWork(lua)) return luaL_error(L, "models are drawn and measured in frame(), not in a work, which is drawn in one frame and not in the next");
     if (framing != lua) return luaL_error(L, "models are drawn and measured in frame() only");
     MemoriesLua_ChargeBytes(L, COST_DRAW * 16);
     s = mine(L);
@@ -320,7 +321,7 @@ static int push_bounds(lua_State *L, const ModelBounds *b)
 static int refused(lua_State *L, const char *why)
 {
     lua_pushnil(L);
-    lua_pushstring(L, why);
+    lua_pushlstring(L, why, strlen(why)); /* not lua_pushstring: charge_object, lua_runtime.c */
     return 2;
 }
 

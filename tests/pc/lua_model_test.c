@@ -509,6 +509,61 @@ static void budget(void)
     assert(Mods_Failed(find("one")) && reads > 2 && reads < 8); /* after a load too */
 }
 
+/* A long work (yfm.work): it loads and asks, a few models in each frame, and draws nothing. */
+static void in_a_work(void)
+{
+    int loads = 0, most = 0;
+    script("local M = yfm.model yfm.state = {got = {}}\n"
+           "function frame() local got = yfm.state.got if not begun then begun = true\n"
+           " yfm.work(function() for i = 1, 12 do got[i] = assert(M.load(i)) end\n"
+           "  for _, name in ipairs{'draw', 'bounds', 'body', 'parts'} do local ok, why = pcall(M[name], got[1]) assert(not ok and why:find('not in a work'), why) end\n"
+           "  local p = M.card_picture(9) for _, f in ipairs{function() M.project('field', 0, 0, 0) end, function() M.quad(p, {left = 0, top = 0, right = 9, bottom = 9, depth = 1}) end} do\n"
+           "   local ok, why = pcall(f) assert(not ok and why:find('not in a work'), why) end\n"
+           "  assert(M.play(got[2], 2) and M.at(got[2]) == 2 and M.seek(got[2], 2, 5) and M.frames(got[2], 2) == 16 and #M.sounds(got[2]) == 2 and M.has(got[12]))\n"
+           "  assert(#M.record(got[3], 0, 2) == 4096 and M.effect(got[1], got[2])) M.effect_end() M.free(p) M.free(got[12]) got[12] = nil return 11\n"
+           " end, function(n) assert(n == 11 and not pcall(M.draw, got[1])) all = true end) end\n"
+           " if got[1] then M.draw(got[1]) end if all then yfm.share('all', #got) end end\n"
+           "function reset() again = true for i, n in pairs(yfm.state.got) do assert(M.has(n)) end end");
+    for (int f = 0; f < 12; f++) {
+        int here = 0;
+        calls[0] = '\0';
+        frames(1);
+        well();
+        for (const char *c = calls; *c; c++) here += *c == 'L';
+        loads += here;
+        if (here > most) most = here;
+        if (f == 1) { /* in the middle of it: the ones that are there come back, and the work does not go on */
+            save_state();
+            load_state();
+            well();
+            loads = ModelHandles_Held(&pool, SCRIPT_OWNER(find("one")));
+            assert(loads > 2 && loads < 9 && Mods_WorksUnderWay() == 0);
+            frames(3);
+            well();
+            assert(ModelHandles_Held(&pool, SCRIPT_OWNER(find("one"))) == loads);
+            script("yfm.state = {got = {}} local M = yfm.model function frame() if begun then return end begun = true yfm.work(function() for i = 1, 12 do yfm.state.got[i] = assert(M.load(i)) end end,\n"
+                   " function() done = true end) end yfm.on('turn', function() assert(done) end)");
+            loads = most = 0;
+        }
+    }
+    assert(loads == 12 && most >= 1 && most <= 3); /* 25,000 instructions a frame, 12,000 a load */
+    Mods_TurnBegan(0);
+    well();
+    /* A mod's record, read whole each time, holds the work back and no frame: a debt for the next ones. */
+    script("local M = yfm.model function frame() if begun then return end begun = true yfm.work(function() local m = M.load('own') for i = 1, 8 do M.record(m, 275, 1) end over = true end) end\n"
+           "yfm.on('turn', function() assert(over) end)");
+    reads = most = 0;
+    for (int f = 0; f < 16; f++) {
+        const int before = reads;
+        frames(1);
+        if (reads - before > most) most = reads - before;
+    }
+    assert(reads == 8 && most == 1);
+    Mods_TurnBegan(0);
+    well();
+    script("");
+}
+
 /* All of it goes back however the script ends, and another's stays. */
 static void endings(void)
 {
@@ -937,6 +992,7 @@ int main(void)
     standing();
     answers();
     budget();
+    in_a_work();
     endings();
     inside_a_call();
     states();
