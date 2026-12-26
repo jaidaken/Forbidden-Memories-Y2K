@@ -4017,7 +4017,7 @@ that was already drawn or measured in the frame.
 
 What a script draws leaves the game's own 3D as it was. `yfm.model.keep_view(true)`
 is for a script that takes the place of a C mod which left it otherwise (3D Monsters): what the game draws later in the frame
-finds the geometry set for the script's view.
+finds the geometry set for the script's view. It counts from the next frame on once something was drawn in this one; other scripts have no use for it.
 
 **A model from a file.** The file is one [record](#the-record), of at most 276 sectors, and needs no entry in mod.json: a name of the mod's own `models` that is the
 same comes first. It is looked over before the game sees it, and `load` says what is wrong with one that is broken. All of `yfm.model` works on it

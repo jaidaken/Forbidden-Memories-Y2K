@@ -176,6 +176,18 @@ int main(int argc, char **argv)
     w[commands + 1] = 0x00040000 | (places - 3 - keys);
     w[commands + 6] = 0x01080008, w[commands + 7] = 0x01080003;
     if (check() || !strstr(why, "first key of a row")) fprintf(stderr, "a longer key over it: \"%s\"\n", why), failures++;
+    /* A row that only the second of two parts has any time in: the first stays where it is, and goes by that row's jumps. */
+    for (int bad = 0; bad < 2; bad++) {
+        make();
+        w[animated + 3] = TO(700), w[places] = 2;
+        w[first_block + 4] = TOP | 2 << 16 | 15;
+        PUT(sequence + 7, 0x04000015, 1 << 16 | 7, 0, 0xFFFF1000, 0, 0, 21);
+        PUT(700, 0x80000002, 0x00040000, 0x00040005, 0x80020008, 0x8003000D, 0x80000001, 0, 0x80000007, 0x00080008, 0x00080003, 0x80020008, 0x80000008,
+            0x80000001, bad ? 0x05000000 : 0, 0x8003000D, 0x8000000D);
+        PUT(720, 0x80000002, 0x0004000C, 0x0004000F, 0x8003001A, 0x80000015, 0x80000002, 0x00080012, 0x00080015, 0x8003001A, 0x8000001A);
+        if (!bad) taken("a row for one part");
+        else if (check() || !strstr(why, "rows are wrong (part 0)")) fprintf(stderr, "a row it has nothing in: \"%s\"\n", why), failures++;
+    }
     /* A row of no time at all: the game would look for a frame to show for good. */
     make();
     w[commands + 1] = 0, w[commands + 2] = 5, w[commands + 6] = 8, w[commands + 7] = 3;

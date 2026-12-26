@@ -45,9 +45,11 @@ typedef struct {
     unsigned char *needs; /* for a sections' header, how many of them a primitive reads as it is drawn */
     unsigned char sized[PARTS_MOST]; /* a part that has a size in some row */
     uint16_t first[ROWS][PARTS_MOST];
-    unsigned lasts[ROWS][PARTS_MOST];
+    unsigned lasts[ROWS][PARTS_MOST], longest[ROWS];
     uint64_t *states;
     size_t state_count, state_room;
+    uint64_t *later; /* states to be gone on from yet */
+    size_t later_count, later_room;
 } Check;
 
 static int no(Check *c, const char *format, ...)
@@ -374,7 +376,10 @@ static int rows_built(Check *c)
         }
     }
     for (int row = 1; row < ROWS; row++)
-        for (int part = 0; part < c->parts; part++) if (c->lasts[row][part] > 0xFFF) return no(c, "row %d of its animation is too long", row);
+        for (int part = 0; part < c->parts; part++) {
+            if (c->lasts[row][part] > 0xFFF) return no(c, "row %d of its animation is too long", row);
+            if (c->lasts[row][part] > c->longest[row]) c->longest[row] = c->lasts[row][part];
+        }
     return 1;
 }
 
@@ -475,13 +480,29 @@ static int seen(Check *c, uint32_t from, uint32_t to, uint32_t row)
     return 0;
 }
 
+static int later(Check *c, uint32_t from, uint32_t to, uint32_t row)
+{
+    if (c->later_count == c->later_room) {
+        const size_t room = c->later_room ? c->later_room * 2 : 1024;
+        uint64_t *more = realloc(c->later, room * sizeof(*more));
+        if (!more) return 0;
+        c->later = more, c->later_room = room;
+    }
+    c->later[c->later_count++] = (uint64_t)from << 32 | to << 8 | row;
+    return 1;
+}
+
 /* A part between keys `from` and `to`, in `row`, and all it comes to from there. Forwards: the game knows how to play a row
  * backwards, and nothing asks it to (Model_SetSlotPlaybackDirection is only ever given 0 or 1). */
-static int plays(Check *c, int part, uint32_t from, uint32_t to, uint32_t row)
+static int plays_on(Check *c, int part, uint32_t from, uint32_t to, uint32_t row)
 {
     int known;
     while (!(known = seen(c, from, to, row))) {
         const uint32_t *a = command(c, from), *b = command(c, to);
+        /* A row begun that the part has nothing in finds it where it is, and from here on it goes by that row's jumps
+         * (Model_SeekSlotAnimation, Model_SeekSlotPartAnimation). */
+        for (uint32_t other = 1; other < ROWS; other++)
+            if (other != row && !c->lasts[other][part] && !later(c, from, to, other)) return no(c, "no memory left to look at it");
         if (!a || !b) return ROWS_WRONG;
         if (from != to && !turn_there(c, part, *a, *b)) return ROWS_WRONG;
         for (int steps = 0;; steps++) {
@@ -497,6 +518,16 @@ static int plays(Check *c, int part, uint32_t from, uint32_t to, uint32_t row)
         }
     }
     return known > 0 || no(c, "its animation has too many turns");
+}
+
+static int plays(Check *c, int part, uint32_t from, uint32_t to, uint32_t row)
+{
+    if (!plays_on(c, part, from, to, row)) return 0;
+    while (c->later_count) {
+        const uint64_t state = c->later[--c->later_count];
+        if (!plays_on(c, part, (uint32_t)(state >> 32), (uint32_t)(state >> 8) & 0xFFFF, (uint32_t)state & 0xFF)) return 0;
+    }
+    return 1;
 }
 
 /* Every place a row can be begun at (Model_SeekSlotPartAnimation), and what follows. */
@@ -532,9 +563,7 @@ static void rows_missing(Check *c)
 {
     static const char *const what[] = {[3] = "attack", [4] = "defense's attack", [6] = "falls"};
     for (int row = 3; row <= 6; row++) {
-        unsigned longest = 0;
-        for (int part = 0; part < c->parts; part++) if (c->lasts[row][part] > longest) longest = c->lasts[row][part];
-        if (what[row] && !longest) odd(c, "its row %d (%s) is empty: a 3D battle waits for it", row, what[row]);
+        if (what[row] && !c->longest[row]) odd(c, "its row %d (%s) is empty: a 3D battle waits for it", row, what[row]);
     }
 }
 
@@ -589,6 +618,7 @@ int ModelCheck_Data(const unsigned char *data, size_t bytes, size_t room, int pa
     free(c.marks);
     free(c.needs);
     free(c.states);
+    free(c.later);
     return sound;
 }
 
