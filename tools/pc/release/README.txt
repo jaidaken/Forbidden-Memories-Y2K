@@ -115,7 +115,10 @@ info", then "Run anyway") or run sdk/build-mod.sh (Linux x86-64 with python3
 and glibc 2.34 or newer, such as Ubuntu 22.04 or Debian 12) and give it the
 mod's folder: it fetches its compiler once and makes every object the mod
 needs (build_mod.py is what it runs;
-extract_images.py and upscale_pack.py make texture packs). A code mod for
+extract_images.py and upscale_pack.py make texture packs, and mod_to_lua.py
+turns a C mod into a script, which runs on every system: mod_compare.py
+then plays the game with both and names the first frame that differs).
+A code mod for
 the Android app is built through the game's guest pass (build_mod.py
 --target aarch64-translated: sdk/tools/memories-guest-ir is in this SDK, and
 llvm-mingw 20260922, the toolchain named in sdk/notes/modding.md, is all the

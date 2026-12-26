@@ -4319,6 +4319,95 @@ A replay needs the script to do the same each time. `pairs` goes through text an
 run, but that order may be another after a load, and tables or functions used as keys have none to rely on: where the order
 changes what happens in the duel, use a list and `ipairs`.
 
+### From C to a script
+
+A mod already written in C need not be written again: `mod_to_lua.py` turns it into a script mod, which every system runs, Android
+included.
+
+```sh
+python3 sdk/tools/mod_to_lua.py my-mod            # my-mod-lua/ beside it: main.lua, mod.json, the mod's other files
+python3 sdk/tools/mod_to_lua.py my-mod --out there --force --report left.txt
+```
+
+(`tools/pc/mod_to_lua.py` in the repository.) It needs what `build_mod.py` needs, Python and a clang, and finds the one that
+`build-mod.bat` or `build-mod.sh` fetched. The mod's own folder is only read, and no file that is there, the report included, is written over
+without `--force`. A mod that has a `"script"` beside its C is refused: a mod has one script, so convert a copy without it and join the two by hand. The new mod keeps the mod's id, and so the
+player's settings and its files: have one of the two in the `mods` folder, or give the script another id.
+
+The tool does what is mechanical and says what it did and what is left:
+
+```
+yamyi-mods: 1059 of 1068 lines of statements were translated; 8 places left for you to do
+That does not say that the script does what the C does. Compare the two in the game, as below, before you give the script to anybody.
+
+To do (each a todo( in main.lua, where the script ends if it gets there):
+  card_name_color.c:545: Cards_NameText is no function that a script can call; yfm.cards.get(id).name
+  card_name_color.c:1051: Tables_PoolFor is no function that a script can call; yfm.duelists.drops(id, pool) and .deck(id) give ...
+
+To know:
+  menu_back_confirm.c:537: the setting tint_title is 1 in C until the player changes it, and 5 in mod.json, which the Mods window
+  shows: the new mod.json says 1, as the C did
+```
+
+**A script has to be compared with its C, also where "nothing is known to be left".** The tool holds itself to a lot, and three readers still
+found C, each time, that it translated into something else without a word. So let the game tell: build the C mod, record a replay with it (Game >
+Record replay from boot...) in which you use all that the mod does, and run
+
+```sh
+python3 sdk/tools/mod_compare.py my-mod my-mod-lua --replay my.yfmreplay
+```
+
+It opens three games with a folder of their own, your settings and saves untouched: with the C mod, with the script, and with neither. All get the
+replay's buttons, frame by frame. What has to be the same in the first two is the picture of every frame, what the mod draws over it (looked at once in 60
+frames), each line that the mod logs and, every 240 frames, all of the game's memory but for the buffers it draws from. Then a state is saved and loaded at once: a script has
+other tables after a load, and what still points at the old ones shows there. The first frame that differs is named, with the screen it was in and the
+two pictures. The third game says in how many frames the mod showed at all: where it did nothing, nothing was compared. Without `--replay` the games go through a
+duel and some screens with buttons at random, which is quick and reaches less. `--setting key=value` sets one of the mod's options in both, and
+`--headless` does without the windows, and without what is drawn in them. A replay that begins at a save state is refused, as that state is the C mod's own.
+Work that you spread over frames in the script (below) is ready some frames later than C's, so there the two pictures part at that place: log what was decided, and
+hold those lines against each other by hand.
+
+Each place to do is in `main.lua` as the C it was, in a comment, and a `todo("card_name_color.c:545: ...")`. A script that gets to one ends there with that
+text beside the mod in the Mods window; it never goes on as if nothing were missing. Replace the `todo` with what the text suggests.
+The tool has a list of the C it knows: a statement, a type, an attribute or a builtin that is not on it is a place to do, not a guess.
+And it looks at its own work: a call or an assignment of the C that the Lua does not do, and a function that Lua would not load, are places to do too.
+
+What it writes is meant to be edited: the names, the comments, the order and the names of the `#define`s are the C's, and at the top
+there are only the helpers that the mod needs (`s16()`, `div()`, `hook()`...). These are C's rules in Lua, and stay where a number could
+break them: a result is cut to its type's bits (`& 0xFF`, `s32()`), `/` drops what is left over (`div`, `math.fmod`), 0 is not false
+(`~= 0`), an array starts at 0. Where the tool can tell that a number stays small it leaves them out.
+
+| in C | in the script |
+|---|---|
+| the mod's structures and arrays | tables, with the same field names; copied where C copies |
+| a pointer into the middle of an array | `ptr(array, place)`: its `of` and `at` |
+| the game's variables and structures | `game.read` and `game.write`, with the offsets by name at the top |
+| a variable whose address goes to the game | memory of the script's own, `game.buffer`: 64 KiB for all scripts, given back when they end |
+| `host->hook` | `hook()`, which gives the original as C has it |
+| the port's 3D models (`ModelService_...`, `Cards_ModelId`) | `yfm.model` |
+| `host->register_state` | `yfm.state`; where the C keeps pointers into it, `reset()` puts what a load brings into the table they are to |
+| `host->subscribe` | `yfm.on` and `yfm.after` |
+| `mod->frame`, `->overlay`, `->reset` | the script's functions of those names; `applied(1)` is in `init()`, `applied(0)` and `shutdown()` in `stop()` |
+
+What no translation can give, so look at it yourself:
+
+- A script's callback or hook has 200,000 instructions. C that reads all the cards at once, or searches for a while, has to be spread over
+  frames: `yfm.work(fn, done)`, or a coroutine that yields when `yfm.left()` runs low, as in `examples/mods/lua-ai-hard-mode`. The tool
+  warns of loops whose turns it knows, and changes nothing there: what may happen between two parts is the mod's to say. It cannot tell for the others.
+- Where the game itself calls a function from inside its own replacement it gets its own, where a C mod's replacement would run again. (A call that the mod makes there is the
+  replacement again, as in C.)
+- 3D models: a script's drawing is one pass a frame. Its models are in its save states by themselves where it has a `yfm.state`: a mod that
+  uses `ModelService_Save` and `_Restore` can drop them, and one that does not loads its models again after a load, as in C.
+- Turning a mod off and on: a C mod's variables keep what they had, as its library stays loaded, and a script begins again.
+- What is registered as state should have no pointers in it (`modapi.h` says so for C as well). A function there ends the script as the player saves a state, and a pointer to
+  something else in the state is to a copy after a load; the report names the field. Keep a number instead.
+- A text that changes and goes to a function of the game's, or is read as bytes, is copied into one of eight buffers for that line of the C, used in turn.
+- `srand` is left out: `yfm.random` goes by the game's own seed, which replays need. An event's number outside of what a script may give (damage below 0) is held to it.
+- Not converted: `goto` into another block, `bsearch`, unions in Lua, arrays whose size is worked out as they are made, a call of an address that the game keeps, the link between two
+  devices, a clock, model modules in C.
+- A signed number past its 32 bits is undefined in C. The script wraps it as the processors do. `long` and `size_t` have 64 bits, as in the 64-bit
+  games, and the report names the lines where that shows. The 32-bit game's C reckons floats with more digits than a script's.
+
 ## Palette ramps
 
 `palette_ramps` turns one RGB value into the game's 16-entry text brightness
