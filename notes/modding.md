@@ -802,6 +802,17 @@ drive reads as it reads `MODEL.MRG`) and by 3D Monsters. A mod that replaces
 has changed since the game started fights as its `base` (as Blue-eyes
 without one), and 3D Monsters stands the base, until the next launch.
 
+A model that is broken does the same: the port looks each over the first time it is wanted (`src/pc/models/model_check.c`), and the
+log and the Mods window say what is wrong. It is refused for what would have the game read or write past the model, or never come back: its places,
+polygons, animation rows, bank of sounds and work area have to lie where the game can follow them. What is only odd, such as polygons on a texture page that is not the
+model's or a kind of primitive that the game does not know, is taken as it is, with a line in the log (`MEMORIES_LOG=mods`). Neither an attack's own code nor the metadata is
+looked at.
+
+A 3D battle waits for its models: for row 6 (the fall) of the one that loses, for the attack's row and for its code to say that it is over. Where one of
+those never comes, a battle with a mod's model that has been in one step for about a minute goes on to the fade-out that ends every battle, and the log says in which.
+(The player may also leave any 3D battle with Circle.) The duel worked out the blow before the battle began, so its result is the same.
+A model with very many polygons is drawn from the mods' own memory when the frame's 140,000 bytes might not hold it.
+
 Like data overrides, a mod with models needs a restart. Models take their
 places in the order the mods load, so a model's place is not fixed from one
 set of mods to the next: cards name models, never their places.
@@ -3767,7 +3778,7 @@ reaches the host only through `yfm`:
 
 | | |
 |---|---|
-| `yfm.version`, `yfm.api`, `yfm.id` | the Lua API's version (3, below), the game's C mod API, the mod's id |
+| `yfm.version`, `yfm.api`, `yfm.id` | the Lua API's version (4, below), the game's C mod API, the mod's id |
 | `yfm.log(fmt, ...)`, `yfm.log_enabled()` | a line in the log (`MEMORIES_LOG=mods`), as a C mod's `host->log`; the format is `string.format`'s |
 | `yfm.setting(key[, default])`, `yfm.set_setting(key, n)` | the mod's settings: what the player chose, else the `"default"` the `mod.json` declares for it (what the Mods window shows), else the script's own `default`, else 0. A C mod's `host->setting` passes over the declared one |
 | `yfm.save.read(name)`, `yfm.save.write(name, text)` | a file in the mod's own `mod-data/<id>/` folder, as `host->open_data` allows |
@@ -3776,9 +3787,11 @@ reaches the host only through `yfm`:
 | `yfm.draw.size()`, `.text(x, middle, text[, color[, scale]])`, `.text_width(text[, scale])`, `.fill(x, y, w, h[, color[, alpha]])` | the overlay, as `host->overlay_size` and friends (only inside `overlay()`) |
 | `yfm.on(event, fn[, priority])`, `yfm.after(event, fn[, priority])` | take part in the game's rules, below; each returns a function that takes the handler away |
 | `yfm.state` | a table the script keeps in save states, below |
-| `yfm.left()` | the instructions left to the callback or handler running now, to the thousand: a long job stops in time (a coroutine that yields) and goes on in the next frame |
+| `yfm.work(fn[, done])` | runs `fn` over the next frames, however long it takes, below |
+| `yfm.left()` | the instructions left to the callback or handler running now, to the thousand; in a work, to its share of this frame |
 | `yfm.cards`, `yfm.duel()` | the cards, and the duel as it is now, below |
 | `yfm.act` | what a script may do to the duel, below |
+| `yfm.model` | 3D models, on the field or the screen, below |
 | `yfm.duelists.count()`, `.get(id)`, `.find(name)`, `.drops(id, pool)`, `.deck(id)` | the duelists of this run, a mod's among them, below |
 | `yfm.limit(name)` | a number the game counts with this run, after every mod's `limits`, by the names `host->limit` takes: `yfm.limit("attack")` is 9999 without a mod. Another name is an error |
 | `yfm.menu_open()` | which menu of the port's is up: `"bar"` (the menu bar's), `"window"` (the Mods, Controls or editor window), `"notice"`, `"save"` (the save slots) or `"decks"` (the deck slots); of several, the one the player is in; `false` for none. For what a script shows, not for the rules: a replay has other menus open |
@@ -3802,9 +3815,9 @@ instructions (200,000; 20,000,000 for the script's top level), after which it
 is stopped: an endless loop ends the script with an error, it does not hang
 the game. The budget is one count for the whole call, shared by every
 coroutine (making one costs 1,000), and catching the error with `pcall` does
-not give another. A metatable with `__gc` is refused. What a
-C function does is not counted: `string.find` with a pattern that backtracks
-over a long text can still take long. An error ends the script: the reason is
+not give another. What takes more is for `yfm.work`, below. A metatable with `__gc` is refused. What a
+C function does is not counted (in a `yfm.work` it is, but for this one): `string.find` with a pattern that backtracks
+over a long text can take long. An error ends the script: the reason is
 beside the mod in the Mods window, and the rest of the mod and the game go
 on. A script gets 8 MiB of memory at most
 (`MEMORIES_LUA_MEMORY_MB` overrides it), kept inside the mods' memory budget.
@@ -3817,6 +3830,7 @@ A script that needs something of a later version asks for it, `if yfm.version >=
 |---|---|
 | 2 | `yfm.on`, `yfm.after`, `yfm.state`, `yfm.cards`, `yfm.duel`, `yfm.game`, `yfm.left` and the rest of this section |
 | 3 | `stop()`; what `yfm.on` and `yfm.after` return; the event `"effect"`; `yfm.menu_open`, `yfm.limit`, `yfm.share`, `yfm.shared`, `yfm.hud.hide`, `yfm.input.take`, `yfm.cards.notes`, `yfm.cards.tag`, `yfm.duelists.drops`, `yfm.duelists.deck`, `yfm.draw.image`, `yfm.draw.menu_height`, `yfm.sound.new`, `yfm.game.copy`; `yfm.game.call` of `LoadImage`, `StoreImage`, `DrawSync` and `GsSortPoly`; `yfm.setting` gives the declared default |
+| 4 | `yfm.work`, `yfm.model` |
 
 ### Changing the rules from a script
 
@@ -3932,6 +3946,137 @@ What a script makes itself has to fit its 8 MiB while it is text: a picture of 6
 does, put together from rows with `table.concat` (which holds the rows and the whole at once), and 960 x 960 in one piece. The
 finished picture or sound is outside the 8 MiB. Its bytes count as instructions, one for 16: a callback can give
 new pixels to 512 x 512 three times, so make big ones at the top of the script.
+
+### 3D models
+
+A script draws the battle's 3D models, the disc's and those of any mod's `models`, on the duel's field or flat on the screen:
+
+```lua
+yfm.state = {}
+
+function frame()
+    if not yfm.model.field() then return end
+    local dragon = yfm.state.dragon
+    if dragon == nil or dragon and not yfm.model.has(dragon) then -- not loaded yet, or not back after a save state
+        dragon = yfm.model.load(1) or false -- card 1's; false: there is none to be had, and it is not asked for each frame
+        yfm.state.dragon = dragon
+    end
+    if dragon then
+        yfm.model.draw(dragon, { stand = true, x = 0, z = 0, scale = 1200 })
+    end
+end
+
+yfm.after("damage", function(e)
+    local dragon = yfm.state.dragon
+    if dragon and yfm.model.has(dragon) and e.side == 1 then yfm.model.play(dragon, "attack", 100, true) end
+end)
+```
+
+`examples/mods/lua-companion` is this with settings. Models are loaded and played in `frame()` and in events, once the game
+is up (not at the top level nor in `init()`), and drawn and measured in `frame()` only; `overlay()` has nothing of `yfm.model`. A script has 12 models and 24
+pictures at once, all the mods together 24 and 48.
+
+| | |
+|---|---|
+| `yfm.model.load(card[, stance])` | the model of a card, by its number; of a mod's [`models`](#battle-models-monsters-the-disc-does-not-have), by its name; or of a file of the script's own mod, `"models/dragon.mrg"`, below: a number, or `nil` and why. A name is looked for among the mod's own `models`, then its files, then the other mods' `models` (the later mod's of two); `"mod-id:dragon"` is that mod's. `stance` is `"attack"` (without it) or `"defense"`, each with an attack of its own. It takes some milliseconds, and counts as 12,000 instructions: one a frame is best |
+| `yfm.model.free(model)` | lets go of a model, or of a picture (below) |
+| `yfm.model.has(model)` | whether the script has a model, or a picture, of that number: after a load one may not have come back |
+| `yfm.model.field()` | whether the duel's field is what the game shows, seen across or from above: when a model on it makes sense |
+| `yfm.model.draw(model[, where])` | draws it in this frame: the pixels it covers, `left`, `top`, `right`, `bottom`, and the depth of its nearest part; `nil` when nothing of it was seen, the frame had no room for it, or the game draws nothing now |
+| `yfm.model.bounds(model[, where])` | the same numbers, and nothing drawn |
+| `yfm.model.play(model, row[, percent[, once]])` | plays a row of its animation from the start at `percent` of its own speed (100 without it, 0 holds it): `false` when it has no such row. `once` goes back to rest after it, else it repeats |
+| `yfm.model.seek(model, row, frame)`, `.speed(model, percent)`, `.frames(model, row)` | to a frame of a row at once (the start of it: a fraction is cut), `false` when there is none; another speed; how many frames a row has, 0 for none |
+| `yfm.model.at(model)` | `row`, `position` and `length` in frames, with fractions, whether it `stopped` at an end, and which row is its attack |
+| `yfm.model.project(view, x, y, z)` | where a point is on the screen, `x` and `y`, and its depth, in the unit that `depth` below is given in. `nil` while the game has no camera for that view |
+| `yfm.model.body(model[, yaw])`, `.parts(model[, where])` | the middle of its parts, `x`, `y`, `z`, and its feet, from its origin at size 4096; and a list of `{x, y, z}`, where each part is |
+| `yfm.model.settle(model)` | before drawing or measuring it a second time in a frame, below |
+| `yfm.model.sounds(model)`, `.record(model, first, sectors)` | the sounds of its rows, a list of `{row, note, when, voice}` (`when` as `position` above); and bytes of the record it came from ([The record](#the-record)), whose bank and samples they are; a call counts as 128 instructions a sector, but as 35,000 for a model of a mod's, whose file is read whole each time |
+
+Rows are 1 to 9, some of them empty in some models: 1 or `"rest"`, `"attack"` for the stance's own (3 or 4), 5 to 8 the
+reactions to a blow. A row moves on once a frame, and only in frames that draw the model, however many times they do.
+
+`where` is a table, and every field may be left out:
+
+| field | |
+|---|---|
+| `view` | `"field"`: the camera of the duel's field. `"screen"`: looking straight at the picture, 0, 0 its middle, 4 units a pixel at `z` 0 |
+| `x`, `y`, `z` | the place, `y` growing down: on the field the middle of the mat is 0, 0, 0 and the player's edge is towards lower `z` |
+| `stand` | `true`: the place is under its body, at its feet. Without it the place is the model's origin, which is not in its body: a duel model is built around the point between the two duelists |
+| `yaw` | how far it is turned, 4096 a whole turn |
+| `scale`, `height` | 4096 is the size of the 3D battle; `height` is the share of it upright, also of 4096 |
+| `tint`, `blend`, `fade` | `0xRRGGBB`, `0x808080` as it is; `"half"`, `"add"`, `"subtract"` or `"quarter"` over what is behind; 0 whole to 255 gone |
+| `leave_out` | `true`: in a frame crowded with polygons it is left out, as 3D Monsters does with its own; without it the port finds room elsewhere |
+| `depth`, `nearer`, `table` | the entry of the drawing order it all goes to (lower is nearer), else its own; so many entries nearer than its own; `"scene"`, or `"face"` for among the interface: the hand, the names and the bars cover all of `"scene"`, so a model in front of them says `table = "face"` |
+
+Numbers are cut towards 0. A name that is no field is an error, so a misspelt one is found.
+Every depth is in the same unit, an entry of the drawing order: what `project` or `draw` gives can be handed on as it is.
+
+Depths, `position`, `length` and `when` may have a fraction, and `"%d"` is an error for 1.25: write `"%.2f"`, or `math.floor(when)` for the whole frame.
+
+`stand` measures the body once, the first time it is asked for: do that while the model rests. `body` and `parts` tell where the
+parts were *last drawn or measured*. Drawing takes the parts a step along, so a second `draw` or `bounds` of the same model in one
+frame is a little off the first; `yfm.model.settle(model)` between them puts the parts back. It is also for after a `play` or a `seek` of a model
+that was already drawn or measured in the frame.
+
+What a script draws leaves the game's own 3D as it was. `yfm.model.keep_view(true)`
+is for a script that takes the place of a C mod which left it otherwise (3D Monsters): what the game draws later in the frame
+finds the geometry set for the script's view. It counts from the next frame on once something was drawn in this one; other scripts have no use for it.
+
+**Many models.** The rest of `yfm.model` can be used in a [work](#long-work), and loading is what one is for: `load` counts there as it does elsewhere, so
+two or three models come in a frame, and the frames in between go on.
+
+```lua
+yfm.state = { monsters = {} } -- [card] = its model
+local asked
+
+function frame()
+    local monsters = yfm.state.monsters
+    if not asked and yfm.model.field() then
+        asked = true
+        yfm.work(function()
+            for _, card in ipairs({ 1, 35, 58 }) do
+                if not monsters[card] or not yfm.model.has(monsters[card]) then monsters[card] = yfm.model.load(card) end
+            end
+        end)
+    end
+    -- and draw those that are there
+end
+
+function reset() asked = false end -- the work is over; what it had loaded is back
+```
+
+Put each number into `yfm.state` at once, as here, not in `done`: a save state made in the middle has the models that are loaded by then, but not
+the work, and a number that only the work knew is lost while its model keeps its place.
+
+**A model from a file.** The file is one [record](#the-record), of at most 276 sectors, and needs no entry in mod.json: a name of the mod's own `models` that is the
+same comes first. It is looked over before the game sees it, and `load` says what is wrong with one that is broken. All of `yfm.model` works on it
+but `effect`, which is `false`: an attack's code in a file cannot be looked over. Its name has up to 63 letters. A file that changes while the game runs has to be loaded again; one in a save state is read again after the load, and if it is
+gone or broken by then its model is not there (`has`). A replay does not know the file: played with another one it may part from what was
+recorded. The log (`MEMORIES_LOG=mods`) has the hash of each that is loaded.
+
+A name whose model cannot be had (broken, changed since the start, or [bigger than a record](#bigger-models), which only a battle draws) is `nil` and why; the battle and a card's
+number take its base then.
+
+**Pictures among them.** A flat picture is drawn with the models, behind and before them by its depth:
+
+| | |
+|---|---|
+| `yfm.model.picture(w, h, texels, colors)` | one of `w` x `h` (up to 256 x 224): `texels` a text with a byte for each, row by row; `colors` 256 of two bytes, the low one first, as the PlayStation has them (five bits each of red, green and blue from the lowest; 0 is clear; the highest bit for a color that blends) |
+| `yfm.model.card_picture(card)` | a card's art: the picture, its width and its height |
+| `yfm.model.quad(picture, where)` | draws it over a rectangle of the screen: `left`, `top`, `right`, `bottom` (past the screen's edges, too) and `depth` (as `project` and `draw` tell it) have to be there, `tint`, `blend`, `fade` and `table` as above. Of two at one depth the later is behind |
+
+**An attack's effects.** The beams and flashes of the model's own attack:
+
+| | |
+|---|---|
+| `yfm.model.effect(model, target)`, `yfm.model.effect(model, x, z)` | from now on they play around it as it is drawn, aimed at another model of the script's or at a place of the field: whether they do (one model of all the mods has them at a time, some have none). Start them, then `play` the `"attack"` row |
+| `yfm.model.effect_state(model)` | `{started, hit, done, frames}`: `hit` once the blow has landed; `nil` when it has none on |
+| `yfm.model.effect_end()` | ends them; some attacks change the light of the field meanwhile, which is put back. An attack may never come to `done` out of the battle it was made for: end it after so many frames |
+
+**Save states.** A script with a `yfm.state` has its models in the save state: after a load they are back before `reset()` runs, under the
+numbers they had, in the row and the place they were in, and what it loaded since is gone. So keep the numbers in `yfm.state`, as above. A script
+without one goes on with the models it has now. Effects are over after a load, and pictures belong to the run, as those of `yfm.draw` do (keep their numbers in a `local`, not in `yfm.state`): the script has them still
+after a load, and makes them again in a new one. Calling anything with the number of a model that is not there is an error.
 
 ### Reading the cards and the duel
 
@@ -4065,11 +4210,85 @@ offsets are in `src/game`. The same script runs on every system. This is **exper
 - A script may replace 128 functions in all, together with the other scripts, and a hook has a callback's budget.
 
 `examples/mods/lua-hand-camera` is the Hand camera mod that comes with the game, in C, as a script. `examples/mods/lua-ai-hard-mode`
-is AI Hard Mode, 1,500 lines of C: it decides the same (`tests/pc/ai_hard_lua_test.c`), and shows how a long job is spread
-over frames, with a coroutine and `yfm.left()`. `examples/mods/lua-yamyi-mods` is the
+is AI Hard Mode, 1,500 lines of C: it decides the same (`tests/pc/ai_hard_lua_test.c`). It spreads its thought over frames by
+hand, with a coroutine and `yfm.left()`; `yfm.work` does that by itself. `examples/mods/lua-yamyi-mods` is the
 Yamyi Mods, 2,300 lines of C, in 700: it draws a box with the game's own font and primitives, puts pictures and palettes in
 its video memory, keeps a file that the player edits, and shows a table over the Library, the same pixels as the C mod's. It
 needs version 3 of the script API.
+
+### Long work
+
+What takes more than a callback's 200,000 instructions goes over several frames by itself:
+
+```lua
+local beats -- [card] = how many of the others its ATK is above
+
+local function count_beaten() -- a plain loop: 722 times 722 comparisons
+    local attack, found = {}, {}
+    for id = 1, yfm.cards.count() do
+        local card = yfm.cards.get(id)
+        attack[id] = card and card.attack or -1
+    end
+    for id = 1, #attack do
+        local n = 0
+        for other = 1, #attack do
+            if attack[id] > attack[other] then n = n + 1 end
+        end
+        found[id] = n
+    end
+    return found
+end
+
+function reset() -- after a save state, and as the script starts
+    beats = nil
+    yfm.work(count_beaten, function(found) beats = found end)
+end
+reset()
+```
+
+`yfm.work(fn, done)` returns at once. From the end of that frame on, `fn` runs a part in each, stopped between any two instructions and
+going on there in the next; at its end `done` is called with what it returned (`done` may be left out). An error in either ends
+the script. What `yfm.work` returns is a function that ends the work, from inside it too. A work also ends when its script does or its mod is
+turned off. `done` is not called in any of these. 16 can be under way in a script.
+
+- **How long it takes.** The works of all scripts have 25,000 instructions a frame together, in equal parts, also for one that waits; 1,500,000 a
+  second for one alone at 60 frames a second. A frame is one that the game draws: none pass in a movie. The parts are counted, never timed: the same work takes the same number of frames on every machine and
+  every time, which is what a replay needs. A `coroutine.yield()` in `fn` leaves the rest of the frame out.
+- **`fn` is cut anywhere, `done` never is.** The game goes on between two parts: the duel may be over in the next line. So read
+  what depends on the moment at the start, or before; keep what is half done in locals; and change things in `done`,
+  `yfm.state` too, which is an ordinary callback with 200,000 instructions of its own. `fn` can use the rest of `yfm`, and what
+  it changes there stands at once. It draws nothing: `yfm.draw` is for `overlay()`, and packets and what `yfm.model` draws or measures (`draw`, `bounds`, `body`, `parts`, `project`, `quad`) for `frame()`. Nor can it, or `done`, draw or wait for a frame of the
+  game's own (`Main_AdvanceFrame`, `Fade_Wait`..., `Main_Run`...: `src/pc/mods/script_frames.inc`): one is being drawn just then, as
+  in `frame()`, so that is an error. Others wait only while something is still being read, and then stop the game there. `yfm.work` in `overlay()` is an error.
+- **Save states.** A work is in none. When one is loaded every work ends, with no `done`, and then `reset()` is called: begin there
+  again what is still wanted, as above. A replay recorded from here begins the same way on both sides, so the answer comes in the
+  same frame of it, in another run of the game too. For that `reset()` must also forget an answer that the state does not have:
+  the game may be another one, where it came earlier or not at all. To go on without the wait, put the answer in
+  `yfm.state` (in `done`) and begin the work only where it is not there.
+- **Jumps inside a replay.** A jump back loads a checkpoint, which the recording did not do. No checkpoint is made while a work is
+  under way, and what `reset()` begins after such a load is run to its end before the first frame: an answer that was there is
+  there again. That is right for one that is the same whenever it is worked out, from the cards or a file. One that is asked for in `frame()` ("if there
+  is none, ask") and not in `reset()` comes late after a jump. One that depends on
+  the duel as it was when it was asked for belongs in `yfm.state`. Works that never leave a moment without one hold the
+  checkpoints back for a while only, and after a jump to one of those they just begin again. Where an answer still differs, that play is out of step from the jump to
+  its end; the recording is whole.
+- **What counts.** In a work an instruction is a step of Lua, as in a callback, and what takes long by itself counts for more, so that a frame
+  stays short: a new table 15, a new function 10, `string.format` 25, a number made into text 6 (40 with decimals), `string.find` one for each two
+  places it looks at, `table.insert` at the front one for each it moves, `table.move` and `table.concat` two for each element, a long text one for 64 bytes, and one for 16 of the bytes that `yfm` reads,
+  shares or makes pictures and sounds of. `table.sort` and `string.gsub` with a function run in Lua: 5,000 numbers are sorted in 36 frames.
+  On a slow phone (a Galaxy A22) a work makes a frame 2 to 4 ms longer. A table that grows past some 16,000 elements is the exception: now and then
+  one frame of up to 40 ms.
+- **What cannot be stopped.** `table.sort`, `string.gsub`, `pcall`, iterators, metamethods and the coroutines that `fn` makes itself are all cut
+  like the rest. Not so a function that `tostring` (`__tostring`), `load` or one of the game's calls reaches: there the work goes on past its part,
+  for up to 200,000 instructions more at a time, and the frames after it make up for that. A longer stay ends the script, with that reason.
+- **An answer wanted now** cannot wait for a work: `yfm.on` and `hook` are asked and answered in one call. Where the game itself asks
+  again later, begin the work at the first question, say "not yet" until `done` has come, then answer (the CPU's script does:
+  `AiScript_Run` may return 0). Otherwise have it ready: begin when what it depends on changes, and answer from the last one.
+
+Counted instructions are the same everywhere as long as what the script does is. Tables that forget (`__mode`), `pairs` over tables or
+functions as keys, and the text of a table's address are not: keep them out of a work. Nor is the place where memory runs out: do not catch that and go
+on. The order of `pairs` goes by what was put in and taken out before, so build a table that a work walks in the work, or in `reset()`, and do not take text keys out of it and put them back. A `<close>`
+variable of a work that is ended, or lost to a load, is not closed.
 
 ### What a script remembers in a save state
 

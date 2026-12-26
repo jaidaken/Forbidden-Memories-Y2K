@@ -1,0 +1,29 @@
+{
+    "id": "lua-companion",
+    "name": "Companion in Lua",
+    "version": "1.0",
+    "author": "DecompRecomp",
+    "description": "A script example with a 3D model: a monster stands in the middle of the duel's field, and attacks when you hurt the opponent.",
+    "script": "main.lua",
+    "enabled": false,
+    "settings": [
+        {
+            "key": "card",
+            "label": "Monster (card number)",
+            "type": "int",
+            "default": 1,
+            "min": 1,
+            "max": 722,
+            "step": 1
+        },
+        {
+            "key": "size",
+            "label": "Size",
+            "type": "int",
+            "default": 700,
+            "min": 200,
+            "max": 4000,
+            "step": 100
+        }
+    ]
+}

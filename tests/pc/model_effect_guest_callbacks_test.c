@@ -9,6 +9,7 @@ static unsigned called;
 static unsigned updates;
 void Model_LockOrbitDirection(s32 index) { assert(index == 1); updates++; }
 int Cards_ModelStatsIndex(int model) { assert(model == 1); return model; }
+void BattleModels_Watch(void) { }
 static s32 first(s32 data, s32 mode) { assert(data == 0x801b0000 && mode == -1); called=1; return 0; }
 static s32 middle(s32 data, s32 mode) { abort(); }
 static s32 last(s32 data, s32 mode) { assert(data == 0x801b0000 && mode == -1); called=4; return 0; }

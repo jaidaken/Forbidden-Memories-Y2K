@@ -5,6 +5,7 @@
 #include "lua_yfm.h"
 #include "lua_view.h"
 #include "lua_game.h"
+#include "lua_model.h"
 #include "lua_runtime.h"
 #include "pc/third_party/lua/lauxlib.h"
 #include "pc/third_party/lua/lualib.h"
@@ -18,8 +19,8 @@
 
 /* 2: yfm.on, yfm.after, yfm.state, yfm.cards, yfm.duel, yfm.game, yfm.left; 3: stop(), what on and after return, "effect",
  * yfm.menu_open, yfm.input.take, yfm.cards.notes and tag, yfm.limit, yfm.duelists.drops and deck, yfm.hud, yfm.sound.new,
- * yfm.draw.image and menu_height, yfm.share and shared, yfm.game.copy */
-#define YFM_VERSION 3
+ * yfm.draw.image and menu_height, yfm.share and shared, yfm.game.copy; 4: yfm.work, yfm.model */
+#define YFM_VERSION 4
 
 /* The host and the runtime, as upvalues of every function (lua_yfm.h). A script can end inside a call of its own, which then
  * still runs: it takes nothing more, as there is no one to give it back. */
@@ -28,6 +29,13 @@ static MemoriesLuaHost *host_of(lua_State *L)
 {
     if (!MemoriesLua_State(lua_of(L))) luaL_error(L, "the script has ended");
     return (MemoriesLuaHost *)lua_touserdata(L, lua_upvalueindex(1));
+}
+
+/* A text that may be a long one, nil for NULL. Not lua_pushstring: charge_object, lua_runtime.c. */
+static void push_text(lua_State *L, const char *text)
+{
+    if (text) lua_pushlstring(L, text, strlen(text));
+    else lua_pushnil(L);
 }
 
 /* --- logging --------------------------------------------------------- */
@@ -82,13 +90,15 @@ static int read_text(lua_State *L)
     MemoriesLuaHost *host = host_of(L);
     void *file = lua_touserdata(L, 1);
     luaL_Buffer text;
-    size_t got;
+    size_t got, all = 0;
     luaL_buffinit(L, &text);
     do {
         char *room = luaL_prepbuffer(&text);
         got = host->read_data(host->context, file, room, LUAL_BUFFERSIZE);
         luaL_addsize(&text, got);
+        all += got;
     } while (got);
+    MemoriesLua_ChargeRead(L, all); /* at once: a piece has half as many bytes on 32 bits */
     luaL_pushresult(&text);
     return 1;
 }
@@ -141,6 +151,7 @@ static int disc_read(lua_State *L)
     first = (int)(offset / DISC_SECTOR);
     count = (int)((offset + size - 1) / DISC_SECTOR) - first + 1;
     sectors = lua_newuserdatauv(L, (size_t)count * DISC_SECTOR, 0);
+    MemoriesLua_ChargeRead(L, (size_t)count * DISC_SECTOR);
     if (host->disc_read(host->context, start + first, count, sectors) != count) return 0;
     lua_pushlstring(L, (const char *)sectors + offset % DISC_SECTOR, (size_t)size);
     return 1;
@@ -159,6 +170,7 @@ static int save_write(lua_State *L)
         lua_pushboolean(L, 0);
         return 1;
     }
+    MemoriesLua_ChargeRead(L, length);
     if (length && host->write_data(host->context, file, data, length) != length) ok = 0;
     if (host->close_data && host->close_data(host->context, file)) ok = 0;
     lua_pushboolean(L, ok);
@@ -418,7 +430,7 @@ static void push_event(lua_State *L, const MemoriesLuaHost *host, int which, con
         number_field(L, "life", event->result); /* before: what there is; after: what is left */
     } else if (event->type == MEMORIES_EVENT_MENU || event->type == MEMORIES_EVENT_SETTINGS) {
         const int menu = event->type == MEMORIES_EVENT_MENU;
-        lua_pushstring(L, menu ? host->menu_item(host->context, event->a) : host->option(host->context, event->a, event->b));
+        push_text(L, menu ? host->menu_item(host->context, event->a) : host->option(host->context, event->a, event->b));
         lua_setfield(L, -2, menu ? "item" : "key");
         number_field(L, "value", event->c);
     } else if (event->type == MEMORIES_EVENT_EFFECT) {
@@ -650,9 +662,12 @@ static int pack_state(lua_State *L)
 {
     Packed *p = lua_touserdata(L, 1);
     push_state(L);
-    if (lua_isnil(L, -1)) return 0; /* taken away since: no table */
-    if (!lua_istable(L, -1)) return luaL_error(L, "yfm.state is a table, not a %s", luaL_typename(L, -1));
-    pack_value(L, p, -1, 0);
+    if (!lua_isnil(L, -1)) { /* taken away since: no table */
+        if (!lua_istable(L, -1)) return luaL_error(L, "yfm.state is a table, not a %s", luaL_typename(L, -1));
+        pack_value(L, p, -1, 0);
+    }
+    if (!MemoriesLuaModel_Pack(*(MemoriesLua **)lua_getextraspace(L), p->out + p->at, p->size - p->at))
+        return luaL_error(L, "yfm.state is over %d bytes with the script's models", (int)p->size);
     return 0;
 }
 
@@ -690,6 +705,14 @@ int MemoriesLuaYfm_PackState(MemoriesLua *lua, unsigned char *buffer, size_t siz
 }
 
 int MemoriesLuaYfm_IsPacked(const unsigned char *buffer) { return !memcmp(buffer, "YFMS", 4); }
+
+const unsigned char *MemoriesLuaYfm_StateModels(const unsigned char *buffer, size_t size, size_t *left)
+{
+    uint32_t length;
+    memcpy(&length, buffer + 4, sizeof(length));
+    *left = MemoriesLuaYfm_IsPacked(buffer) && length < size - STATE_HEAD ? size - STATE_HEAD - length : 0;
+    return buffer + (*left ? size - *left : 0);
+}
 
 int MemoriesLuaYfm_UnpackState(MemoriesLua *lua, const unsigned char *buffer, size_t size)
 {
@@ -810,7 +833,7 @@ static int cards_get(lua_State *L)
     }
     lua_createtable(L, 0, 9);
     number_field(L, "id", (int)id);
-    lua_pushstring(L, card.name);
+    push_text(L, card.name);
     lua_setfield(L, -2, "name");
     lua_pushstring(L, card.kind);
     lua_setfield(L, -2, "kind");
@@ -833,6 +856,7 @@ static int cards_get(lua_State *L)
 static int cards_find(lua_State *L)
 {
     const int id = view_of(L)->card_find(luaL_checkstring(L, 1));
+    MemoriesLua_Count(L, 50 + view_of(L)->card_count() / 2); /* it goes through them */
     if (id > 0) lua_pushinteger(L, id);
     else lua_pushnil(L);
     return 1;
@@ -849,7 +873,7 @@ static int cards_notes(lua_State *L)
 {
     const MemoriesLuaHost *host = host_of(L);
     const int id = notes_id(L);
-    lua_pushstring(L, id && host->card_notes ? host->card_notes(host->context, id) : NULL); /* nil for NULL */
+    push_text(L, id && host->card_notes ? host->card_notes(host->context, id) : NULL); /* nil for NULL */
     return 1;
 }
 static int cards_tag(lua_State *L)
@@ -941,7 +965,7 @@ static int duelists_get(lua_State *L)
     number_field(L, "base", one.base);
     number_field(L, "wins", one.wins);
     number_field(L, "losses", one.losses);
-    lua_pushstring(L, one.name);
+    push_text(L, one.name);
     lua_setfield(L, -2, "name");
     return 1;
 }
@@ -1065,6 +1089,29 @@ static int yfm_left(lua_State *L)
     return 1;
 }
 
+/* yfm.work(fn[, done]): fn runs over the next frames, a part in each, and what it returns goes to done. What it gives ends
+ * it. */
+static int work_off(lua_State *L)
+{
+    (void)host_of(L);
+    MemoriesLua_EndWork(L, (int)lua_tointeger(L, lua_upvalueindex(3)));
+    return 0;
+}
+static int yfm_work(lua_State *L)
+{
+    (void)host_of(L);
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    if (!lua_isnoneornil(L, 2)) luaL_checktype(L, 2, LUA_TFUNCTION);
+    lua_settop(L, 2);
+    if (MemoriesLua_InOverlay(lua_of(L)))
+        return luaL_error(L, "begin a work in frame() or an event, not in overlay(), which may run twice for a frame or not at all");
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_pushvalue(L, lua_upvalueindex(2));
+    lua_pushinteger(L, MemoriesLua_BeginWork(L, 1, 2));
+    lua_pushcclosure(L, work_off, 3);
+    return 1;
+}
+
 /* yfm.menu_open(): the menu or window of the port's that is up, a word, or false. */
 static int yfm_menu_open(lua_State *L)
 {
@@ -1103,6 +1150,7 @@ static const luaL_Reg yfm_functions[] = {
     {"random_seed", yfm_random_seed},
     {"set_setting", yfm_set_setting},
     {"setting", yfm_setting},
+    {"work", yfm_work},
     {NULL, NULL}
 };
 
@@ -1208,7 +1256,7 @@ static const luaL_Reg input_functions[] = {
 static int not_loaded(lua_State *L, const char *why)
 {
     lua_pushnil(L);
-    lua_pushstring(L, why);
+    push_text(L, why);
     return 2;
 }
 
@@ -1409,6 +1457,7 @@ void MemoriesLuaYfm_Install(lua_State *L, MemoriesLua *lua, const MemoriesLuaHos
     open_table(L, "cards", card_functions);
     open_table(L, "sound", sound_functions);
     open_table(L, "game", LuaGame_Functions);
+    open_table(L, "model", MemoriesLuaModel_Functions);
     lua_setglobal(L, "yfm");
     lua_settop(L, 0);
     lua_newtable(L);

@@ -37,6 +37,7 @@
 #include "lua_yfm.h"
 #include "lua_view.h"
 #include "lua_game.h"
+#include "lua_model.h"
 #include "pc/audio/replace.h"
 #include "pc/platform/paths.h"
 #include "pc/platform/settings.h"
@@ -234,8 +235,13 @@ typedef struct {
     int stale;      /* its file was found gone or changed: not read again until the next launch */
     int geometry;   /* sectors of model data of a model bigger than a record; 0 for a record */
     int pages;      /* its own texture pages, after the record's other stages */
+    int sound;      /* looked over (Mods_SetModelCheck): 1 good, -1 not, 0 not yet */
+    int uses;       /* of a script's own file: how many have it (Mods_ModelFileDone) */
 } ModModel;
 static ModModel *models;
+static ModModel model_files[MODS_MODEL_FILES]; /* a script's own (Mods_ModelFile); a free one has no path */
+/* Their paths, not of the heap: they come as the game runs, and a state's load puts the translated build's heap back. */
+static char model_file_paths[MODS_MODEL_FILES][PATH_MAX_];
 static int model_count, model_capacity;
 static int models_settled; /* Mods_ModelsSettle was called: the cards are built */
 static unsigned char *arenas[MODEL_ARENAS];
@@ -265,6 +271,9 @@ static void activate(int index, int on);
 /* A script mod's callbacks (lua_runtime.h, at the bottom of this file). */
 static void script_pictures_bury(void);
 static void lua_call_script(int i, const char *name);
+/* The mods are called from inside a frame that is being drawn, or a state that is being applied: none of the game's own can be
+ * drawn from there (yfm.game.call). */
+static int no_frame;
 static void lua_release_script(int i);
 static void lua_stop_script(int i);
 static void lua_start_script(int i);
@@ -1384,6 +1393,7 @@ static int overlay_pass(MenuCanvas *canvas, int scale, void (*text)(MenuCanvas *
                         int (*width)(const char *, int), int raster, const int *regions, int count,
                         OverlayList *list, const OverlayList *hashes)
 {
+    const int was = no_frame;
     uint64_t started;
     if (shut_down || !canvas || !canvas->pixels || !text || !width) return 0;
     overlay.whole = canvas;
@@ -1409,12 +1419,14 @@ static int overlay_pass(MenuCanvas *canvas, int scale, void (*text)(MenuCanvas *
     if (raster) stretch_age();
     script_pictures_bury();
     started = callback_start();
+    no_frame = 1;
     for (int i = 0; i < mod_count; i++) {
         overlay_unclip(); /* a mod's clip is its own */
         if (mods[i].active && mods[i].initialized && mods[i].hooks.overlay) mods[i].hooks.overlay();
         overlay_unclip();
         lua_call_script(i, "overlay");
     }
+    no_frame = was;
     callback_end(raster ? CALLBACK_OVERLAY : CALLBACK_LISTED, started);
     overlay.canvas = overlay.whole = NULL;
     overlay.list = NULL;
@@ -2724,14 +2736,23 @@ static int layout_disc_files(void)
 }
 
 static int read_file(int model, unsigned char *out);
+static void *map_file(int file, size_t size);
+static void unmap_file(void *image, size_t size);
+
+static ModModel *model_at(int i)
+{
+    if (i >= MODS_MODEL_FILE_FIRST) return i - MODS_MODEL_FILE_FIRST < MODS_MODEL_FILES ? &model_files[i - MODS_MODEL_FILE_FIRST] : NULL;
+    return i >= 0 && i < model_count ? &models[i] : NULL;
+}
 
 /* Model `model`'s whole record, as read_file reads it, into `out` (a
  * record's bytes); a file shorter than the record reads as zeros past its
  * end. 0 for a model bigger than a record, which has no record of its own. */
 static int read_record(int model, unsigned char *out)
 {
-    if (model < 0 || model >= model_count || models[model].geometry || !read_file(model, out)) return 0;
-    memset(out + models[model].size, 0, (size_t)MODEL_RECORD_SECTORS * SECTOR - models[model].size);
+    const ModModel *one = model_at(model);
+    if (!one || one->geometry || !read_file(model, out)) return 0;
+    memset(out + one->size, 0, (size_t)MODEL_RECORD_SECTORS * SECTOR - one->size);
     return 1;
 }
 
@@ -2741,27 +2762,28 @@ static int read_record(int model, unsigned char *out)
  * files are), so a parser is never handed a model that changed under it. */
 static int read_file(int model, unsigned char *out)
 {
+    ModModel *const one = model_at(model);
     size_t size, got = 0;
     struct stat info;
     int file;
-    if (model < 0 || model >= model_count || !models[model].path || models[model].stale) return 0;
+    if (!one || !one->path || one->stale) return 0;
 #ifdef _WIN32
-    file = open(models[model].path, O_RDONLY | O_BINARY);
+    file = open(one->path, O_RDONLY | O_BINARY);
 #else
-    file = open(models[model].path, O_RDONLY);
+    file = open(one->path, O_RDONLY);
 #endif
     /* Gone, another size or other bytes: stale. Not opened or not read
      * whole (a scanner holding the file): tried again next time. */
     if (file < 0) {
-        if (errno == ENOENT) models[model].stale = 1;
+        if (errno == ENOENT) one->stale = 1;
         return 0;
     }
-    if (fstat(file, &info) || (uint64_t)info.st_size != models[model].size) {
-        if (!fstat(file, &info) && (uint64_t)info.st_size != models[model].size) models[model].stale = 1;
+    if (fstat(file, &info) || (uint64_t)info.st_size != one->size) {
+        if (!fstat(file, &info) && (uint64_t)info.st_size != one->size) one->stale = 1;
         close(file);
         return 0;
     }
-    size = models[model].size;
+    size = one->size;
     while (got < size) {
 #ifdef _WIN32
         int chunk = _read(file, out + got, (unsigned)(size - got));
@@ -2773,8 +2795,8 @@ static int read_file(int model, unsigned char *out)
     }
     close(file);
     if (got < size) return 0;
-    if (hash_bytes(2166136261u, out, size) != models[model].hash) {
-        models[model].stale = 1;
+    if (hash_bytes(2166136261u, out, size) != one->hash) {
+        one->stale = 1;
         return 0;
     }
     return 1;
@@ -2793,6 +2815,45 @@ static int read_model(int model, int first, int count, unsigned char *out)
     if (ok) memcpy(out, record + (size_t)first * SECTOR, (size_t)count * SECTOR);
     free(record);
     return ok ? count : 0;
+}
+
+static int (*model_check)(const unsigned char *data, size_t bytes, size_t room, int pages, char *why, size_t why_size);
+void Mods_SetModelCheck(int (*check)(const unsigned char *, size_t, size_t, int, char *, size_t)) { model_check = check; }
+
+/* Where the game parses a record: its slot's model data and what follows it, up to the modules (model_service.c, ARENA_*). */
+#define MODEL_ROOM 0x35000u
+/* Whether model `i` may be given to the game, looked at once; what is wrong with it in `why`. */
+static int look_over(int i, char *why, size_t why_size)
+{
+    ModModel *one = model_at(i);
+    unsigned char *file;
+    const size_t front = one ? (size_t)(one->geometry ? one->geometry : MODEL_STAGE0_SECTORS) * SECTOR : 0;
+    why[0] = '\0';
+    if (!one || !one->path) return 0;
+    if (one->sound || !model_check) {
+        if (one->sound < 0) snprintf(why, why_size, "its model data is broken");
+        return one->sound >= 0;
+    }
+    file = malloc(one->geometry ? one->size : (size_t)MODEL_RECORD_SECTORS * SECTOR);
+    if (!file || !(one->geometry ? read_file(i, file) : read_record(i, file))) { /* not now: asked again next time */
+        snprintf(why, why_size, "it cannot be read");
+        free(file);
+        return 0;
+    }
+    one->sound = model_check(file, front, one->geometry ? MODEL_ARENA_SIZE : MODEL_ROOM, one->pages, why, why_size) ? 1 : -1;
+    free(file);
+    if (one->sound > 0 && why[0]) say("model %s: %s", one->name ? one->name : one->path, why); /* odd, and no more */
+    return one->sound > 0;
+}
+static int model_sound(int i)
+{
+    const ModModel *one = model_at(i);
+    const int before = one ? one->sound : 0;
+    char why[200] = "";
+    if (look_over(i, why, sizeof(why))) return 1;
+    if (one && one->sound < 0 && !before && one->name)
+        warn(&mods[one->mod], 0, "model %s is broken and is left out, its base stands in: %s", one->name, why);
+    return 0;
 }
 
 int Mods_ModelCount(void) { return model_count; }
@@ -2822,8 +2883,93 @@ int Mods_Model(int i, const char **name, const JsonValue **base, int *mod)
 
 int Mods_ModelSector(int i)
 {
-    return i >= 0 && i < model_count && models[i].path && !models[i].stale && !models[i].geometry
-               ? MODEL_SECTORS + i * MODEL_RECORD_SECTORS : -1;
+    const ModModel *one = model_at(i);
+    return one && one->path && !one->stale && !one->geometry && model_sound(i) ? MODEL_SECTORS + i * MODEL_RECORD_SECTORS : -1;
+}
+
+int Mods_ModelFile(int mod, const char *file, char *why, size_t why_size)
+{
+    char path[PATH_MAX_];
+    int handle, place = -1;
+    struct stat info;
+    unsigned char *image;
+    unsigned hash;
+    if (mod < 0 || mod >= mod_count || !Paths_Contained(file) || snprintf(path, sizeof(path), "%s/%s", mods[mod].directory, file) >= (int)sizeof(path)) {
+        snprintf(why, why_size, "%s is outside the mod", file);
+        return MODS_MODEL_NONE;
+    }
+#ifdef _WIN32
+    handle = open(path, O_RDONLY | O_BINARY);
+#else
+    handle = open(path, O_RDONLY);
+#endif
+    if (handle < 0 || fstat(handle, &info) || info.st_size <= 0) {
+        if (handle >= 0) close(handle);
+        snprintf(why, why_size, "the mod has no file %s", file);
+        return MODS_MODEL_NONE;
+    }
+    if ((uint64_t)info.st_size > (uint64_t)MODEL_RECORD_SECTORS * SECTOR || !(image = map_file(handle, (size_t)info.st_size))) {
+        close(handle);
+        snprintf(why, why_size, "%s is larger than a model's record (%d bytes), or cannot be read", file, MODEL_RECORD_SECTORS * SECTOR);
+        return MODS_MODEL_REFUSED;
+    }
+    close(handle);
+    hash = hash_bytes(2166136261u, image, (size_t)info.st_size);
+    unmap_file(image, (size_t)info.st_size);
+    for (int i = 0; i < MODS_MODEL_FILES; i++) {
+        ModModel *one = &model_files[i];
+        if (!one->path) place = place < 0 ? i : place;
+        else if (one->mod == mod && !one->stale && one->hash == hash && one->size == (unsigned)info.st_size && !strcmp(one->path, path)) {
+            one->uses++;
+            return MODS_MODEL_FILE_FIRST + i;
+        }
+    }
+    if (place < 0) {
+        snprintf(why, why_size, "the scripts have %d files of models already", MODS_MODEL_FILES);
+        return MODS_MODEL_REFUSED;
+    }
+    memcpy(model_file_paths[place], path, strlen(path) + 1);
+    model_files[place] = (ModModel){.mod = mod, .base_set = 1, .path = model_file_paths[place], .size = (unsigned)info.st_size, .hash = hash, .uses = 1};
+    if (!look_over(MODS_MODEL_FILE_FIRST + place, why, why_size)) {
+        memset(&model_files[place], 0, sizeof(model_files[place]));
+        return MODS_MODEL_REFUSED;
+    }
+    say("%s: the script has the model of %s (%08x)", mods[mod].id, file, hash);
+    return MODS_MODEL_FILE_FIRST + place;
+}
+void Mods_ModelFileDone(int place)
+{
+    ModModel *one = place >= MODS_MODEL_FILE_FIRST ? model_at(place) : NULL;
+    if (one && one->path && --one->uses <= 0) memset(one, 0, sizeof(*one));
+}
+
+int Mods_ModelNamed(int mod, const char *name, int any, char *why, size_t why_size)
+{
+    const char *colon = any ? strchr(name, ':') : NULL;
+    int found = MODS_MODEL_NONE;
+    if (any) mod = -1;
+    if (colon) {
+        for (int i = 0; i < mod_count; i++)
+            if (strlen(mods[i].id) == (size_t)(colon - name) && !strncmp(mods[i].id, name, (size_t)(colon - name))) mod = i;
+        if (mod < 0) return MODS_MODEL_NONE;
+        name = colon + 1;
+    }
+    for (int i = 0; i < model_count; i++)
+        if (models[i].path && models[i].name && (mod < 0 || models[i].mod == mod) && !strcmp(models[i].name, name)) found = i;
+    if (found < 0) return found;
+    if (models[found].stale) snprintf(why, why_size, "the file of %s is not what it was as the game started", name);
+    else if (models[found].geometry) snprintf(why, why_size, "%s is bigger than a record: only a 3D battle draws it", name);
+    else if (!model_sound(found)) {
+        models[found].sound = 0; /* to hear why */
+        if (look_over(found, why, why_size)) return found;
+    } else return found;
+    return MODS_MODEL_REFUSED;
+}
+static void model_files_drop(int mod)
+{
+    for (int i = 0; i < MODS_MODEL_FILES; i++) {
+        if (model_files[i].mod == mod) memset(&model_files[i], 0, sizeof(model_files[i]));
+    }
 }
 
 /* Fills battle slot `slot`'s window with model i's record, and for a bigger
@@ -2836,7 +2982,9 @@ static int fill_window(int slot, int i, int data)
     window_model[slot] = -1;
     pending[slot] = 0;
     window_page_count[slot] = 0;
-    if (i >= 0 && i < model_count && models[i].geometry) {
+    if (!model_sound(i)) { /* also for what a state brings: the file may be another by now */
+        ok = 0;
+    } else if (i >= 0 && i < model_count && models[i].geometry) {
         size_t front = (size_t)models[i].geometry * SECTOR, stage0 = (size_t)MODEL_STAGE0_SECTORS * SECTOR;
         ok = arenas[slot] && (file = malloc(models[i].size)) != NULL && read_file(i, file);
         if (ok) {
@@ -3624,7 +3772,7 @@ static int add_model(Mod *mod, int index, const JsonValue *entry, int at)
     models[model_count].base_set = models_settled;
     models[model_count].size = (unsigned)info.st_size;
     models[model_count].hash = hash_bytes(2166136261u, image, (size_t)info.st_size);
-    models[model_count].stale = 0;
+    models[model_count].stale = models[model_count].sound = 0;
     models[model_count].geometry = geometry;
     models[model_count].pages = (int)pages;
     unmap_file(image, (size_t)info.st_size);
@@ -7013,11 +7161,24 @@ static int script_card_tag(void *context, int id, const char *key, char *out, si
 {
     return host_card_tag(HOST(context), id, key, out, size);
 }
+static int script_model_file(void *context, const char *file, char *why, size_t why_size)
+{
+    return Mods_ModelFile((int)(owner(HOST(context)) - mods), file, why, why_size);
+}
+static int script_model_named(void *context, const char *name, int any, char *why, size_t why_size)
+{
+    return Mods_ModelNamed((int)(owner(HOST(context)) - mods), name, any, why, why_size);
+}
+static void script_model_done(void *context, int place) { (void)context, Mods_ModelFileDone(place); }
 static long script_limit_of(void *context, const char *name) { return limit_source ? host_limit(HOST(context), name) : -2; }
 
 static const MemoriesLuaView *lua_view;
 static int starting_script;
 void MemoriesLuaView_Set(const MemoriesLuaView *view) { lua_view = view; }
+/* The model service's owners are numbers from 0 up: the mods' own code has the first, its script the ones after. */
+#define SCRIPT_MODELS_OWNER(i) (MODS_MAX + (i))
+static const MemoriesLuaModels *lua_models;
+void MemoriesLuaModels_Set(const MemoriesLuaModels *models) { lua_models = models; }
 
 /* What a script may take: the limit of one script, or less where the mods'
  * budget (a phone's) has less left beside the other scripts. */
@@ -7115,11 +7276,14 @@ static void game_unhook(MemoriesLua *lua, int token) { Hooks_Remove(script_mod(l
 
 static void lua_ended(int i);
 static int game_allowed(MemoriesLua *lua) { return mods[script_mod(lua)].script_game; }
+static int game_no_frame(void) { return no_frame; }
 static void game_failed(MemoriesLua *lua) { lua_ended(script_mod(lua)); }
 
 static void lua_close_script(int i)
 {
     LuaGame_Close(mods[i].lua);
+    MemoriesLuaModel_Close(mods[i].lua);
+    model_files_drop(i);
     script_media_free(i);
     take_pads(i, 0, 0); /* what it had taken of the player's goes back */
     take_pads(i, 1, 0);
@@ -7198,6 +7362,7 @@ static void lua_start_script(int i)
         .overlay_size = script_overlay_size, .draw_text = script_draw_text, .text_width = script_text_width,
         .area = script_area, .draw_text_px = script_draw_text_px, .text_width_px = script_text_width_px,
         .fill = script_fill, .subscribe = script_subscribe, .unsubscribe = script_unsubscribe, .view = &lua_view,
+        .model_named = script_model_named, .model_file = script_model_file, .model_done = script_model_done, .models = &lua_models, .owner = SCRIPT_MODELS_OWNER(i),
         .picture_new = script_picture_new, .sound_new = script_sound_new, .pad_take = script_pad_take,
         .menu_open = script_menu_open, .menu_height = script_menu_height, .hide_hud = script_hide_hud, .card_notes = script_card_notes,
         .card_tag = script_card_tag, .limit = script_limit_of,
@@ -7221,7 +7386,7 @@ static void lua_start_script(int i)
         return;
     }
     {
-        static const LuaGameHost game = {Mods_Lookup, game_hook, game_unhook, game_allowed, game_failed};
+        static const LuaGameHost game = {Mods_Lookup, game_hook, game_unhook, game_allowed, game_failed, game_no_frame};
         LuaGame_SetHost(&game);
         starting_script = i;
     }
@@ -7239,12 +7404,47 @@ static void lua_start_script(int i)
     lua_call_script(i, "init");
 }
 
+int Mods_WorksUnderWay(void)
+{
+    int i, works = 0;
+    for (i = 0; i < mod_count; i++) if (mods[i].active && mods[i].lua) works += MemoriesLua_Works(mods[i].lua);
+    return works;
+}
+
+/* The scripts' long works (yfm.work), a part of each: a frame is not longer for there being more of them. */
+static void run_works(void)
+{
+    int i;
+    const int works = Mods_WorksUnderWay();
+    for (i = 0; works && i < mod_count; i++) {
+        MemoriesLua *const lua = mods[i].lua;
+        if (!mods[i].active || !lua || MemoriesLua_Work(lua, MEMORIES_LUA_WORK_SHARE / works)) continue;
+        if (mods[i].lua == lua) lua_ended(i); /* as in lua_call_script */
+    }
+}
+
+static void finish_works(void)
+{
+    for (long left = MEMORIES_LUA_FINISH_BUDGET; left > 0 && Mods_WorksUnderWay(); left -= MEMORIES_LUA_WORK_SHARE) run_works();
+}
+
+void Mods_StateLoaded(int finish)
+{
+    MemoriesModEvent event = {MEMORIES_EVENT_LOAD, MEMORIES_AFTER, 0, 0, 0, 0, 0};
+    no_frame = 1; /* the game is not back yet */
+    Mods_Dispatch(&event);
+    if (finish) finish_works();
+    no_frame = 0;
+}
+
 void Mods_DrawFrame(void)
 {
+    const int was = no_frame;
     int i;
     uint64_t started;
     picture_only_asked = 0;
     if (shut_down) return;
+    no_frame = 1;
     started = callback_start();
     if (Mods_ModelsReturned) Mods_ModelsReturned(-1); /* one left open in a game function's hook */
     for (i = 0; i < mod_count; i++) {
@@ -7253,9 +7453,33 @@ void Mods_DrawFrame(void)
             mods[i].hooks.frame();
             Mods_CallEnds(i);
         }
-        lua_call_script(i, "frame");
+        if (mods[i].lua) { /* it draws its models inside this */
+            MemoriesLua *const outer = MemoriesLuaModel_Enter(mods[i].lua);
+            lua_call_script(i, "frame");
+            MemoriesLuaModel_Leave(outer);
+        }
     }
+    run_works();
+    no_frame = was;
     callback_end(CALLBACK_FRAME, started);
+}
+
+/* A state was loaded: every mod's models are the last game's, and the service lets go of all of them before any comes back, as
+ * it hands out few places. The scripts' are back, by the numbers they had, before a script hears of the load: those of the state
+ * where the script has a yfm.state in it, else those it has now. */
+static void models_reset(void)
+{
+    int i;
+    for (i = 0; i < mod_count; i++) if (mods[i].lua) MemoriesLuaModel_Keep(mods[i].lua);
+    if (Mods_ModelsForget) Mods_ModelsForget();
+    for (i = 0; i < mod_count; i++) {
+        size_t size = 0;
+        const unsigned char *from = NULL;
+        if (!mods[i].lua) continue;
+        if (mods[i].script_state) from = MemoriesLuaYfm_StateModels(mods[i].script_state, MEMORIES_LUA_STATE_SIZE, &size);
+        MemoriesLuaModel_Restore(mods[i].lua, from, size);
+    }
+    for (i = 0; i < mod_count; i++) if (mods[i].lua) MemoriesLuaModel_RestoreRest(mods[i].lua);
 }
 
 void Mods_Reset(void)
@@ -7265,8 +7489,10 @@ void Mods_Reset(void)
     /* Another game: the next pass draws the window's canvas whole. A guard, for one whole pass a load: the list of what
      * drew the canvas stays true, as no load puts the blocks here back (SESSION_HEAP_UNITS, tools/pc/build_arm64.py). */
     drawn_valid = 0;
+    no_frame = 1; /* whatever it was: a load does not come back to where it was asked for */
     Mods_CallsForgotten();
-    if (Mods_ModelsForget) Mods_ModelsForget();
+    for (i = 0; i < mod_count; i++) if (mods[i].lua) MemoriesLua_EndWorks(mods[i].lua); /* reset() begins them again */
+    models_reset();
     for (i = 0; i < mod_count; i++) {
         if (mods[i].active && mods[i].initialized && mods[i].hooks.reset) mods[i].hooks.reset();
         /* The table of the state just loaded, before the script hears of it; as declared when the state has none. */
@@ -7279,6 +7505,7 @@ void Mods_Reset(void)
         }
         lua_call_script(i, "reset");
     }
+    no_frame = 0;
 }
 
 long Mods_EachFusion(const char *id, int (*each)(const JsonValue *, long, void *), void *context, char *error,

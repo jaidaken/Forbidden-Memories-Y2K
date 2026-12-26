@@ -280,6 +280,11 @@ int Mods_RedrawOverlayIn(struct MenuCanvas *canvas, int scale,
 /* Drop everything cached from the running game: a resumed save state is
  * another game. */
 void Mods_Reset(void);
+/* After it: the mods are told (LOAD, AFTER). With `finish`, a jump inside a replay, the works that reset() began run to their
+ * end, but for one that takes too long: the checkpoint was made with none under way (recorder.c). */
+void Mods_StateLoaded(int finish);
+/* The scripts' long works (yfm.work) that have not come to their end. */
+int Mods_WorksUnderWay(void);
 
 /* Data overrides, from the drive model (libds.c): replace the 2048 bytes of
  * user data a sector delivers. Interrupt context, so this reads its tables
@@ -326,6 +331,21 @@ int Mods_ModelBaseCard(int i, int *card);
 void Mods_ModelsSettle(int (*card)(const struct JsonValue *));
 int Mods_Model(int i, const char **name, const struct JsonValue **base, int *mod);
 int Mods_ModelSector(int i);
+/* What looks a model over before the game is given it (ModelCheck_Record, pc/models/model_check.h): a model of "models"
+ * that it refuses has no sector and no window, so its base stands in. Without one all are taken as they are. */
+void Mods_SetModelCheck(int (*check)(const unsigned char *data, size_t bytes, size_t room, int pages, char *why, size_t why_size));
+/* A model of "models" by its name, for a script: mod `mod`'s own, or with `any` whoever's, the later mod's of two; "id:name" is
+ * mod `id`'s. Its place, MODS_MODEL_NONE when there is none, or MODS_MODEL_REFUSED and why: one that would load as its base. */
+#define MODS_MODEL_NONE (-1)
+#define MODS_MODEL_REFUSED (-2)
+int Mods_ModelNamed(int mod, const char *name, int any, char *why, size_t why_size);
+/* A record in a file of mod `mod`'s own folder, checked, as a model that only the model service reads (yfm.model.load): its
+ * place in the numbering of Mods_ModelSector, MODS_MODEL_FILE_FIRST up, or as above. The same for the same file. It is in no
+ * list and no signature. Each time it is given Mods_ModelFileDone is to be called; it goes with the mod's script, too. */
+#define MODS_MODEL_FILE_FIRST 0x17000
+#define MODS_MODEL_FILES 64
+int Mods_ModelFile(int mod, const char *file, char *why, size_t why_size);
+void Mods_ModelFileDone(int place);
 int Mods_ModelRead(int lba, int sectors, void *out);
 int Mods_ModelWindow(int slot, int i);
 int *Mods_ModelWindows(unsigned *size);

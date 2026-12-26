@@ -21,6 +21,8 @@
 #include "pc/cards/cards.h"
 #include "pc/text/entry_layout.h"
 #include "pc/mods/lua_view.h"
+#include "pc/mods/lua_model.h"
+#include "pc/models/model_check.h"
 #include "pc/text/language.h"
 #include "pc/text/text.h"
 #include <stdio.h>
@@ -316,6 +318,7 @@ int main(int argc, char **argv)
      * that took a replay to play: the restart would lose it, so the mod goes off in place. A recording from boot
      * is asked for again by the restart (recorder.h). */
     Mods_SetRestart(Recorder_RestartForMods, Memories_StateBuildId());
+    Mods_SetModelCheck(ModelCheck_Record); /* before the first model is wanted */
     if (Platform_Open("Yu-Gi-Oh! Forbidden Memories") != 0) {
         return 1;
     }
@@ -326,6 +329,7 @@ int main(int argc, char **argv)
     Text_Build();   /* the mods' translations and fonts, which the cards' names may use */
     Cards_Build();
     MemoriesLuaView_Install(); /* the scripts may read them now */
+    MemoriesLuaModels_Install(); /* and draw their models */
     /* A mod that went off in place left what it added (its cards): a recording from boot of this start
      * could not be played back, so it is not made. */
     if (Mods_RefusedInPlace()) Recorder_ModsRefusedInPlace();

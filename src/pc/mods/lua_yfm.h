@@ -3,7 +3,7 @@
 /* The `yfm` table a script mod sees (lua_yfm.c): the host functions of a C
  * mod, as Lua.
  *
- *   yfm.version                    the Lua API's version (3)
+ *   yfm.version                    the Lua API's version (4)
  *   yfm.api                        the game's C mod API (MEMORIES_MOD_API)
  *   yfm.id                         the mod's id
  *   yfm.log(fmt, ...)              a line in the log, as host->log
@@ -42,6 +42,8 @@
 int MemoriesLuaYfm_HasState(MemoriesLua *lua);
 int MemoriesLuaYfm_PackState(MemoriesLua *lua, unsigned char *buffer, size_t size);
 int MemoriesLuaYfm_IsPacked(const unsigned char *buffer);
+/* What follows the table there, the script's models (MemoriesLuaModel_Pack): where, and how many bytes are left. */
+const unsigned char *MemoriesLuaYfm_StateModels(const unsigned char *buffer, size_t size, size_t *left);
 int MemoriesLuaYfm_UnpackState(MemoriesLua *lua, const unsigned char *buffer, size_t size);
 int MemoriesLuaYfm_Event(MemoriesLua *lua, int handler, void *event);
 /* What the script shared (yfm.share) goes: as it ends (MemoriesLua_Free). */
