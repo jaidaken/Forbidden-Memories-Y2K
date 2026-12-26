@@ -429,7 +429,7 @@ static void standing(void)
 static void answers(void)
 {
     in_frame("local row, at, length, stopped, attack = M.at(m) assert(row == 1 and at == 0 and length == 8 and stopped == false and attack == 3)\n"
-             "assert(M.play(m, 2, 50) and M.at(m) == 2 and not M.play(m, 9) and M.seek(m, 2, 16) and not M.seek(m, 2, 17) and select(2, M.at(m)) == 16 and M.seek(m, 2, 5.75) and select(2, M.at(m)) == 5 and M.frames(m, 9) == 0)\n"
+             "assert(M.play(m, 2, 50) and M.at(m) == 2 and not M.play(m, 9) and M.seek(m, 2, 16) and not M.seek(m, 2, 17) and select(2, M.at(m)) == 16 and M.seek(m, 2, 5.75) and select(2, M.at(m)) == 5 and M.frames(m, 9) == 0 and not M.seek(m, 9, 0))\n"
              "local x, y, z, feet = M.body(m, 4096) assert(x == -101 and y == -5 and z == 250 and feet == 77)\n"
              "local sx, sy, d = M.project('screen', 5, -6, 7) assert(sx == 165 and sy == 114 and d == 1.75)\n"
              "local s = M.sounds(m) assert(#s == 2 and s[1].row == 3 and s[1].note == 60 and s[1].when == 2.5 and not s[1].voice and s[2].voice)\n"
@@ -473,6 +473,8 @@ static void answers(void)
     in_frame("assert(m == 1)"); /* what failed left no place taken */
 }
 
+static void save_state(void);
+static void load_state(void);
 /* What the calls take counts: a script cannot hold a frame for seconds. */
 static void budget(void)
 {
@@ -488,10 +490,23 @@ static void budget(void)
     script("local M = yfm.model function frame() for i = 1, 12 do assert(M.load(i)) end end"); /* all it can have, in one */
     frames(1);
     well();
-    script("function frame() local m = yfm.model.load(5) while true do pcall(yfm.model.record, m, 275, 1) end end");
+    /* A mod's record is read whole, whatever is asked for, the disc's by its sectors. */
+    script("function frame() local m = yfm.model.load('own') while true do pcall(yfm.model.record, m, 275, 1) end end");
     reads = 0;
     frames(1);
     assert(Mods_Failed(find("one")) && reads > 2 && reads < 8);
+    script("function frame() local m, n = yfm.model.load(5), yfm.model.load(6) for _ = 1, 20 do yfm.model.record(m, 224, 51) end end");
+    reads = 0;
+    frames(1);
+    assert(!Mods_Failed(find("one")) && reads == 20);
+    script("yfm.state = {} function frame() local s = yfm.state if not s.m then s.m = yfm.model.load('own') end while again do pcall(yfm.model.record, s.m, 275, 1) end end\n"
+           "function reset() again = true end");
+    frames(1);
+    save_state();
+    load_state();
+    reads = 0;
+    frames(1);
+    assert(Mods_Failed(find("one")) && reads > 2 && reads < 8); /* after a load too */
 }
 
 /* All of it goes back however the script ends, and another's stays. */

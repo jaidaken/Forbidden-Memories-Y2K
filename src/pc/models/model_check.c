@@ -500,9 +500,9 @@ static int plays_on(Check *c, int part, uint32_t from, uint32_t to, uint32_t row
     while (!(known = seen(c, from, to, row))) {
         const uint32_t *a = command(c, from), *b = command(c, to);
         /* A row begun that the part has nothing in finds it where it is, and from here on it goes by that row's jumps
-         * (Model_SeekSlotAnimation, Model_SeekSlotPartAnimation). */
+         * (Model_SeekSlotAnimation, Model_SeekSlotPartAnimation). Rows 1 and 2 are begun without a look at how long they are. */
         for (uint32_t other = 1; other < ROWS; other++)
-            if (other != row && !c->lasts[other][part] && !later(c, from, to, other)) return no(c, "no memory left to look at it");
+            if (other != row && (other < 3 || c->longest[other]) && !c->lasts[other][part] && !later(c, from, to, other)) return no(c, "no memory left to look at it");
         if (!a || !b) return ROWS_WRONG;
         if (from != to && !turn_there(c, part, *a, *b)) return ROWS_WRONG;
         for (int steps = 0;; steps++) {

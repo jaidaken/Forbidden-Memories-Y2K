@@ -26,6 +26,7 @@ typedef struct {
     int once, percent, begun, resumed;
     char file[FILE_NAME]; /* the mod's own it came from, "" for a card's or one of "models"... */
     int place;            /* ...and where it is among them, to give back */
+    int from_mod;         /* its record is in some mod's file, and is read and compared whole each time */
 } Model;
 
 typedef struct {
@@ -372,6 +373,7 @@ static int model_load(lua_State *L)
         return refused(L, "that card has no model");
     }
     inside++;
+    m->from_mod = model >= service->of_mod(0);
     if (!(handle = m->handle = service->load(s->owner, model, stance))) file_done(s, m), m->file[0] = '\0';
     leave_service();
     if (!handle)
@@ -539,7 +541,7 @@ static int model_seek(lua_State *L)
     const int row = row_at(L, 2), frame = whole_at(L, 3, "frame", 0, 0xFFFF);
     int found;
     inside++;
-    found = service->seek(script_of(lua_of(L))->owner, m->handle, row, frame);
+    found = service->row_frames(script_of(lua_of(L))->owner, m->handle, row) > 0 && service->seek(script_of(lua_of(L))->owner, m->handle, row, frame);
     leave_service();
     lua_pushboolean(L, found);
     return 1;
@@ -614,7 +616,7 @@ static int model_record(lua_State *L)
     const int first = whole_at(L, 2, "first", 0, RECORD_SECTORS - 1), sectors = whole_at(L, 3, "sectors", 1, RECORD_SECTORS - first);
     const size_t size = (size_t)sectors * SECTOR;
     void *bytes;
-    MemoriesLua_ChargeBytes(L, RECORD_SECTORS * SECTOR); /* a mod's is read whole, whatever is asked for */
+    MemoriesLua_ChargeBytes(L, m->from_mod ? RECORD_SECTORS * SECTOR : size);
     bytes = lua_newuserdatauv(L, size, 0);
     if (service->read_record(script_of(lua_of(L))->owner, m->handle, first, sectors, bytes) != sectors) return refused(L, "the record cannot be read");
     lua_pushlstring(L, bytes, size);
@@ -882,6 +884,7 @@ static int bring_back(Script *s, const MemoriesLuaModels *service, const Kept *f
         m->file[0] = '\0';
         return 0;
     }
+    m->from_mod = saved.model >= service->of_mod(0);
     for (int k = 0; k < 3; k++) m->feet[k] = from->feet[k];
     m->measured = from->measured != 0;
     m->percent = from->percent < 0 ? 0 : from->percent > 10000 ? 10000 : from->percent;

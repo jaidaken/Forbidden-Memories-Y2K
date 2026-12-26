@@ -3989,7 +3989,7 @@ pictures at once, all the mods together 24 and 48.
 | `yfm.model.project(view, x, y, z)` | where a point is on the screen, `x` and `y`, and its depth, in the unit that `depth` below is given in. `nil` while the game has no camera for that view |
 | `yfm.model.body(model[, yaw])`, `.parts(model[, where])` | the middle of its parts, `x`, `y`, `z`, and its feet, from its origin at size 4096; and a list of `{x, y, z}`, where each part is |
 | `yfm.model.settle(model)` | before drawing or measuring it a second time in a frame, below |
-| `yfm.model.sounds(model)`, `.record(model, first, sectors)` | the sounds of its rows, a list of `{row, note, when, voice}` (`when` as `position` above); and bytes of the record it came from ([The record](#the-record)), whose bank and samples they are; each call counts as 35,000 instructions |
+| `yfm.model.sounds(model)`, `.record(model, first, sectors)` | the sounds of its rows, a list of `{row, note, when, voice}` (`when` as `position` above); and bytes of the record it came from ([The record](#the-record)), whose bank and samples they are; a call counts as 128 instructions a sector, but as 35,000 for a model of a mod's, whose file is read whole each time |
 
 Rows are 1 to 9, some of them empty in some models: 1 or `"rest"`, `"attack"` for the stance's own (3 or 4), 5 to 8 the
 reactions to a blow. A row moves on once a frame, and only in frames that draw the model, however many times they do.
@@ -4009,6 +4009,8 @@ reactions to a blow. A row moves on once a frame, and only in frames that draw t
 
 Numbers are cut towards 0. A name that is no field is an error, so a misspelt one is found.
 Every depth is in the same unit, an entry of the drawing order: what `project` or `draw` gives can be handed on as it is.
+
+Depths, `position`, `length` and `when` may have a fraction, and `"%d"` is an error for 1.25: write `"%.2f"`, or `math.floor(when)` for the whole frame.
 
 `stand` measures the body once, the first time it is asked for: do that while the model rests. `body` and `parts` tell where the
 parts were *last drawn or measured*. Drawing takes the parts a step along, so a second `draw` or `bounds` of the same model in one
