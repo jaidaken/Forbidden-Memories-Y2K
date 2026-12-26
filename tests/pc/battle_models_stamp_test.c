@@ -124,6 +124,12 @@ int main(void)
 {
     stamped(0);   /* bank 17 */
     stamped(1);   /* bank 18 */
+    for (s32 slot = 0; slot < 4; slot++) { /* a monster's slot, and not the field's, only while it is sorted */
+        s32 kept = 0, begun = BattleModels_BeginSort(slot, &kept);
+        EXPECT(begun == 0 && BattleModels_SortingMonster() == (slot < 2));
+        BattleModels_EndSort(begun, kept);
+        EXPECT(!BattleModels_SortingMonster());
+    }
     if (failures) return 1;
     puts("battle_models_stamp_test: ok");
     return 0;

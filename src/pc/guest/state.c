@@ -18,6 +18,7 @@
 #include "pc/compat/gte.h"
 #include "pc/rng.h"
 #include "pc/render/soft_gpu.h"
+#include "pc/render/gpu_model.h"
 #include "pc/render/texture_dump.h"
 #include "pc/saves/deck_menu.h"
 #include "pc/cards/pack_shop.h"
@@ -481,6 +482,7 @@ static void serialize(MemoriesState *state)
     unsigned i;
     hold_signals(1);
     Spu_Hold(1);
+    GpuModel_InPackets(1); /* no marker of the port's in a state: the polygons it stands for */
     Memories_StateWrite(state, "YFMSTATE", 8);
     Memories_StateWrite(state, header, 8);
     {
@@ -516,6 +518,7 @@ static void serialize(MemoriesState *state)
         MemoriesStateField fields[] = {{(void *)(uintptr_t)MEMORIES_STATE_ENTRY_SP(entry), STACK_TOP - MEMORIES_STATE_ENTRY_SP(entry)}};
         Memories_StateChunk(state, "stack", fields, 1);
     }
+    GpuModel_InPackets(0);
     Spu_Hold(0);
     hold_signals(0);
 }

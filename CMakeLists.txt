@@ -130,6 +130,7 @@ add_library(memories_pc_core STATIC
     src/pc/mod_packets.c
     src/pc/render/packets.c
     src/pc/render/soft_gpu.c
+    src/pc/render/gpu_model.c
     src/pc/render/texture_dump.c
     src/pc/rng.c
     ${MEMORIES_RAND_GET_INTERVAL}
@@ -1754,6 +1755,17 @@ if(BUILD_TESTING)
         target_link_options(memories_model_service_test PRIVATE -m32)
         add_test(NAME pc_model_service COMMAND memories_model_service_test)
         set_tests_properties(pc_model_service PROPERTIES SKIP_RETURN_CODE 77)
+        # The models the GPU draws (src/pc/render/gpu_model.c): what a pose stands for against the game's own polygon
+        # drivers and the software GPU, over records made up of every kind.
+        add_executable(memories_gpu_model_test tests/pc/gpu_model_test.c src/pc/render/gpu_model.c
+            src/pc/render/soft_gpu.c src/pc/compat/gte.c src/pc/compat/pgxp.c src/pc/overrides/model_polygon_drivers.c)
+        target_include_directories(memories_gpu_model_test PRIVATE src)
+        target_compile_definitions(memories_gpu_model_test PRIVATE MEMORIES_PC _LANGUAGE_C LANGUAGE_C)
+        set_target_properties(memories_gpu_model_test PROPERTIES C_EXTENSIONS ON)
+        target_compile_options(memories_gpu_model_test PRIVATE -m32 -g -O1 -fno-pie)
+        target_link_options(memories_gpu_model_test PRIVATE -m32 -no-pie -Wl,--unresolved-symbols=ignore-in-object-files)
+        add_test(NAME pc_gpu_model COMMAND memories_gpu_model_test)
+        set_tests_properties(pc_gpu_model PROPERTIES SKIP_RETURN_CODE 77)
         # ...and what 3D Monsters does with it (field_models.c) in a state, turned off and in a direct attack. Only what
         # those reach is stood in for.
         add_executable(memories_model_monsters_test tests/pc/model_monsters_test.c)

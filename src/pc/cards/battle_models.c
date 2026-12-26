@@ -278,13 +278,18 @@ int BattleModels_Check(int slot)
     return ok;
 }
 
+static int sorting_monster;
+int BattleModels_SortingMonster(void) { return sorting_monster; }
+
 int BattleModels_BeginSort(int index, s32 *saved)
 {
     int k = slot_arena(index);
+    sorting_monster = index == 0 || index == 1;
     if (k < 0) return 0;
     if (room(k) - parsed.packets[k] < MODEL_DATA_MIN_FREE_BYTES) {
         if (!refused_draw[k]) LOG(LOG_MODS, "battle slot %d: no room left this frame for its model's packets", k);
         refused_draw[k] = 1;
+        sorting_monster = 0;
         return -1;
     }
     *saved = gGraphics_pPacketWorkCursor;
@@ -295,6 +300,7 @@ int BattleModels_BeginSort(int index, s32 *saved)
 void BattleModels_EndSort(int begun, s32 saved)
 {
     int k = begun - 1;
+    sorting_monster = 0;
     if (begun <= 0) return;
     textures(k, cursor[k], gGraphics_pPacketWorkCursor);
     if (!drawn[k] && gGraphics_pPacketWorkCursor > cursor[k]) {   /* once a load, when it is first seen */

@@ -114,8 +114,9 @@ LUA_SOURCES = {
 }
 
 # Its names, and those of the in-game editor that runs on it (how it writes a mod, the disc's cards), are not lent to code mods (nor their headers,
-# build_game32.py write_sdk): once lent, they could never change.
-LUA_NAME = re.compile(r"lua(open|i|[A-Z])?_|MemoriesLua|Editor(Window|Ui|Data)_|JsonText_|ModProject_|Cards_(Disc|OnScreen)")
+# build_game32.py write_sdk): once lent, they could never change. Nor are those of the models the GPU draws
+# (render/gpu_model.h), which a mod gets through the model service.
+LUA_NAME = re.compile(r"GpuModel_|Model_GpuUnit|lua(open|i|[A-Z])?_|MemoriesLua|Editor(Window|Ui|Data)_|JsonText_|ModProject_|Cards_(Disc|OnScreen)")
 
 
 BACKENDS = {
@@ -173,6 +174,8 @@ MODULES += MODEL_MODULES
 NOT_LENT_TO_MODS = {"SoftGpu_VramRaw", "SoftGpu_SettleObserver", "SoftGpu_SetDeferred", "SoftGpu_Deferred",
                     "SoftGpu_SetModVramUsers", "SoftGpu_HoldClock", "SoftGpu_InTick", "SoftGpu_Clock",
                     "SoftGpu_DeferredStats", "SoftGpu_UndoSaves", "SoftGpu_CopyTaken", "SoftGpu_CopyPatches", "SoftGpu_SetCopyReach",
+                    "SoftGpu_BankWritten", "SoftGpu_BankStamp", "SoftGpu_CopyKept", "SoftGpu_HoldsModels",
+                    "SoftGpu_FadeRegions",
                     "Mods_VramUsersChanged", "Mods_ModelsForget", "Mods_ModelsReturned",
                     "Mods_CallBegins", "Mods_CallEnds", "Mods_CallsForgotten", "Mods_CallsUnderWay", "ModelService_State",
                     "Settings_Override", "Settings_DropOverrides",
@@ -238,6 +241,7 @@ COMMON_FILES = [
     "render/png_cache.c",
     "mod_packets.c",
     "render/soft_gpu.c",
+    "render/gpu_model.c",
     "render/texture_dump.c",
     "render/texture_pack.c",
 ]

@@ -156,10 +156,14 @@ int GsScanUnit(u32 *p, u32 *type, u32 *ot, u32 *scratch)
     return 1;
 }
 
+/* src/pc/overrides/model_polygon_drivers.c: a model the GPU draws. */
+void Model_GpuUnit(const u32 *ot, u32 shift);
+
 void GsSortUnit(u32 *object, u32 *ot, u32 *scratch)
 {
     u32 *block = WORDS(object[1]), *next;
     begin_scratch(scratch, ot);
+    Model_GpuUnit(ot, scratch[SCRATCH_SHIFT]);
     do {
         u32 count, i;
         next = WORDS(block[0]);
