@@ -190,6 +190,11 @@ def everybody(games, *lines):
     return [game.answers() for game in games]
 
 
+def read(path):
+    with open(path, "rb") as handle:
+        return handle.read()
+
+
 def memory_of(path):
     """The game's memory in a save state."""
     with open(path, "rb") as handle:
@@ -321,15 +326,26 @@ class Comparison:
         return "" if last is None else f"\n  the last state was loaded at frame {last}"
 
     def differ(self, what):
-        pictures = [os.path.join(self.out, f"{game.side}.png") for game in (self.c, self.lua)]
+        frame, where = self.c.frame, self.where
         try:
-            for game, path in zip((self.c, self.lua), pictures):
-                game.send(f"shot {path}")
-                game.answers()
-            what += f"\n  what the two showed then: {pictures[0]}\n                            {pictures[1]}"
+            what += self.show()
         except Ended:
             pass
-        raise Differs(f"at frame {self.c.frame}, in {self.where}: {what}{self.after_load(self.c.frame)}")
+        raise Differs(f"at frame {frame}, in {where}: {what}{self.after_load(frame)}")
+
+    def show(self):
+        """The two pictures into files. What a game has just drawn is on its screen a frame or two later: on until they can be told apart."""
+        paths = [os.path.join(self.out, f"{game.side}.png") for game in (self.c, self.lua)]
+        for later in range(4):
+            for game, path in zip((self.c, self.lua), paths):
+                game.send(*["step 1"] * (later > 0), f"shot {path}")
+                game.answers()
+            if not all(os.path.exists(path) for path in paths):
+                return ""
+            if read(paths[0]) != read(paths[1]):
+                when = ["then", "a frame later", "2 frames later", "3 frames later"][later]
+                return f"\n  what the two showed {when}: {paths[0]}\n  {paths[1]}"
+        return f"\n  what the two show is the same, 3 frames later too: {paths[0]}"
 
     def look(self):
         """After every step."""
