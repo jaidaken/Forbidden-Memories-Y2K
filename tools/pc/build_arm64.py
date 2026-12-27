@@ -50,6 +50,8 @@ from native_call_marshalling import emit_native_calls
 import script_functions
 
 SOFT_GPU = "src/pc/render/soft_gpu.c"
+# Meshes and poses in host memory; it resolves the guest addresses it is given.
+GPU_MODEL = "src/pc/render/gpu_model.c"
 # Renderer caches and decoded PNGs never enter 32-bit guest storage.
 # Keep their LP64 pointers and lifetimes on the host, outside the token arena.
 # State restoration may replace guest heaps, but must not free live GL buffers.
@@ -164,6 +166,7 @@ def c_symbol(name):
 
 
 ORDINARY = {
+    GPU_MODEL,
     "src/pc/memory.c",
     "src/pc/guest/state_translated.c",
     "src/pc/guest/state_requests.c",
@@ -264,6 +267,8 @@ def compile_sources(jobs, ordinary, path_for, cc, flags, game_extra, args):
         extra = game_extra if group != "native" else []
         if source == "src/pc/compat/gte.c" and source in ordinary:
             extra = [*extra, "-DMEMORIES_NATIVE_GTE"]
+        if source == GPU_MODEL:
+            extra = [*extra, "-DMEMORIES_NATIVE_MODELS"]
         emit_flags = [
             ("-O2" if args.optimize and source in ordinary and flag == "-O0" else flag)
             for flag in flags

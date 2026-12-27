@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Live test of the models the GPU draws (built game with the OpenGL picture and user-supplied disc).
+
+The 3D Monsters mod's ten monsters stand on a duel's field, and then a duel is
+played: summons, an attack with its effects, the opponent's turn, a state saved
+in it and loaded. Twice in step, with Video > 3D models on the GPU off and on
+(notes/gpu-models.md). Every few frames VRAM's hash and the picture, byte for
+byte, must be the same, and with it on the models must have been drawn by the
+GPU, what the vertex shader made of each polygon being what the CPU makes.
+A mod made for it (tests/pc/mod_fixtures/model_looks.c) then draws models in
+every tint, blend and fade the model service has, and then attacks whose effects
+lie among the attacker's own polygons, which part it in several markers.
+
+--sweep goes through every model of the disc, ten at a time, without a window's
+picture: the polygons of each against the game's own drivers', word for word.
+
+No window opens (SDL's offscreen driver). --gles needs a library path with
+OpenGL ES 3 for the executable's word size, as an environment of its own has.
+
+    python3 tools/pc/test_gpu_models.py [--executable PATH] [--scale 2] [--gles] [--set msaa=4 ...] [--sweep FIRST LAST]
+"""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+from yfm_control import Game
+
+ROOT = Path(__file__).resolve().parents[2]
+
+OUT = ROOT / "tmp/pc/gpu-models-test"
+DECK = [1, 35, 58, 4, 9, 16, 21, 38, 70, 82] * 4
+FIGHTS = {"battle": 1, "attack": 2, "effects": 1, "summon": 1, "board": 1}
+
+
+def totals(log: str, pattern: str) -> int:
+    return sum(map(int, re.findall(pattern, log)))
+
+
+def looks_mod(out):
+    """The mod that draws in every look, built into the run's own user directory."""
+    folder = out / "user/mods/model-looks"
+    folder.mkdir(parents=True)
+    shutil.copy(ROOT / "tests/pc/mod_fixtures/model_looks.c", folder)
+    keys = [{"key": key, "label": key, "type": "int", "default": 0, "min": 0, "max": 1000} for key in ("attack", "attacks")]
+    (folder / "mod.json").write_text(json.dumps({"id": "model-looks", "name": "Model looks", "library": "model-looks", "enabled": True,
+                                                 "settings": keys}))
+    subprocess.run([sys.executable, str(ROOT / "tools/pc/build_mod.py"), str(folder), "--target", "i386"], check=True,
+                   stdout=subprocess.DEVNULL)
+
+
+def play(executable, out, scale, settings, env, first, frames, turns, every, looks):
+    """The hashes of the frames looked at and the log; the pictures go to `out`."""
+    seen, notes = [], []
+    if looks:
+        looks_mod(out)
+        settings = {"mod.model-looks": 1, **settings}
+    settings = {"menu_scale": 1, "touch_controls": 0, "internal_scale": scale, "mod.3d-monsters": int(not looks),
+                **{f"mod.3d-monsters.{name}": value for name, value in FIGHTS.items()}, **settings}
+    env = {"SDL_VIDEODRIVER": "offscreen", "SDL_AUDIODRIVER": "dummy", "MEMORIES_TRACE": "frames,mods",
+           "MEMORIES_DUMP_PICTURE": "1", **env}
+    if first:
+        env["MEMORIES_MOD_3D_MONSTERS_TEST"] = str(first)
+    with Game(executable, out=out, settings=settings, env=env, headless=False, timeout=300) as game:
+        game.goto("duel", opponent=1, deck=DECK)
+        game.duel_ready()
+        game.wait_turn(("hand",))
+        real, stepped = game.step, 0
+
+        def step(count=1):
+            nonlocal stepped
+            result = None
+            while count > 0:
+                now = min(count, every - stepped % every)
+                result = real(now)
+                count -= now
+                stepped += now
+                if stepped % every == 0:
+                    game.shot(f"{len(seen):04d}.png")
+                    seen.append(game.hash())
+            return result
+
+        game.step = step
+        step(frames)
+        for turn in range(turns):
+            game.play_card(0, face_up=True)
+            game.wait_turn(("field",))
+            theirs = [i for i, card in enumerate(game.field()[1]) if card]
+            mine = [i for i, card in enumerate(game.field()[2]) if card]
+            if turn:
+                try:
+                    game.attack(mine[0], theirs[0] if theirs else None)
+                except Exception as error:  # the attacker lost, say: the same in both
+                    notes.append(str(error)[:80])
+                game.save("mid.state")
+                step(16)
+                game.load("mid.state")
+                step(16)
+            game.end_turn()
+    return seen, notes, (Path(out) / "game.log").read_text(errors="replace")
+
+
+def compare(arguments, settings, env, name, first, frames, turns, looks=False, parted=False):
+    ways = {"off": {"MEMORIES_GPU_MODELS": "0"}, "on": {"MEMORIES_GPU_MODELS": "1", "MEMORIES_GPU_MODELS_CHECK": "shader"}}
+    out = OUT / name
+    shutil.rmtree(out, ignore_errors=True)
+    with ThreadPoolExecutor(2) as pool:
+        off, on = pool.map(lambda way: play(arguments.executable, out / way, arguments.scale, settings, {**env, **ways[way]},
+                                            first, frames, turns, arguments.every, looks), ways)
+    problems = []
+    if off[1] != on[1] or len(off[0]) != len(on[0]):
+        problems.append(f"the two went apart: {len(off[0])} and {len(on[0])} frames, {off[1]} {on[1]}")
+    hashes = sum(a != b for a, b in zip(off[0], on[0]))
+    pictures = [i for i in range(min(len(off[0]), len(on[0])))
+                if (out / "off" / f"{i:04d}.png").read_bytes() != (out / "on" / f"{i:04d}.png").read_bytes()]
+    drawn = totals(on[2], r"models on the GPU over 120 replays: (\d+) drawn")
+    checked = totals(on[2], r"against the CPU: (\d+) polygons")
+    wrong = sum(sum(map(int, found)) for found in re.findall(r"wrong: (\d+) place, (\d+) light, (\d+) texels", on[2]))
+    if hashes:
+        problems.append(f"VRAM differs in {hashes} frames")
+    if pictures:
+        problems.append(f"the picture differs in {len(pictures)} frames, {pictures[:5]} first")
+    if not drawn or not checked:
+        problems.append("the GPU drew no model: nothing was tried")
+    more = totals(on[2], r"poses [^;]*?, (\d+) markers") - totals(on[2], r"(\d+) poses \(")
+    if parted and more <= 0:
+        problems.append("no model was parted by its effects: not what was to be tried")
+    if wrong:
+        problems.append(f"the shader was wrong {wrong} times")
+    if "models on the GPU over" in off[2]:
+        problems.append("off, the GPU drew models")
+    print(f"{name}: {len(off[0])} frames, {drawn} models drawn, {more} markers more than models, {checked} polygons checked: {'; '.join(problems) or 'ok'}", flush=True)
+    return not problems
+
+
+def sweep(arguments, first, last):
+    """Every model as its polygons are sorted at 1x, ten at a time."""
+    def ten(start):
+        out = OUT / "sweep" / str(start)
+        shutil.rmtree(out, ignore_errors=True)
+        env = {"MEMORIES_TRACE": "frames,mods", "MEMORIES_MOD_3D_MONSTERS_TEST": str(start), "SDL_AUDIODRIVER": "dummy",
+               "MEMORIES_GPU_MODELS_CHECK": "packets"}
+        with Game(arguments.executable, out=out, settings={"internal_scale": 1, "mod.3d-monsters": 1}, env=env,
+                  headless=True, timeout=300) as game:
+            game.goto("duel", opponent=1, deck=DECK)
+            game.duel_ready()
+            game.step(240)
+        log = (out / "game.log").read_text(errors="replace")
+        return (start, totals(log, r"against the drivers': (\d+) models"), totals(log, r"against the drivers': \d+ models, (\d+) not"),
+                totals(log, r"(\d+) meshes taken"), totals(log, r"(\d+) refused"), totals(log, r"(\d+) undone"), len(re.findall(r"models: card \d+ stance \d+ loaded", log)))
+
+    ok = True
+    with ThreadPoolExecutor(arguments.jobs) as pool:
+        rows = []
+        for row in pool.map(ten, range(first, last + 1, 10)):
+            rows.append(row)
+            if row[2] or row[4] or row[5] or (row[6] and not row[1]):  # the disc has no models 301 to 350, say
+                ok = False
+                print("models from %d: %d compared, %d wrong, %d taken, %d refused, %d undone, %d loaded" % row, flush=True)
+    ok = ok and any(row[1] for row in rows)
+    print("sweep %d to %d: %d drawings compared of %d models, %d wrong" %
+          (first, last, sum(r[1] for r in rows), sum(r[3] for r in rows), sum(r[2] for r in rows)))
+    return ok
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--executable", type=Path, default=ROOT / "tmp/pc/game32/memories-pc")
+    parser.add_argument("--scale", type=int, default=2)
+    parser.add_argument("--every", type=int, default=8)
+    parser.add_argument("--turns", type=int, default=3)
+    parser.add_argument("--first", type=int, default=1, help="the first of the ten models on the field")
+    parser.add_argument("--gles", action="store_true")
+    parser.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE", help="settings for both, as msaa=4")
+    parser.add_argument("--sweep", type=int, nargs=2, metavar=("FIRST", "LAST"))
+    parser.add_argument("--jobs", type=int, default=3)
+    arguments = parser.parse_args()
+    if arguments.sweep:
+        return 0 if sweep(arguments, *arguments.sweep) else 1
+    settings = dict(item.split("=", 1) for item in arguments.set)
+    env = {"MEMORIES_GLES": "1"} if arguments.gles else {}
+    ok = compare(arguments, settings, env, "field", arguments.first, 48, 0)
+    if arguments.turns:
+        ok = compare(arguments, settings, env, "duel", 0, 0, arguments.turns) and ok
+    ok = compare(arguments, settings, env, "looks", 0, 160, 0, looks=True) and ok
+    for first, many, frames in ((37, 1, 400), (14, 4, 1000)):
+        attacks = {**settings, "mod.model-looks.attack": first, "mod.model-looks.attacks": many}
+        ok = compare(arguments, attacks, env, f"attack-{first}", 0, frames, 0, looks=True, parted=True) and ok
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

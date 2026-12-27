@@ -93,7 +93,8 @@ typedef enum {
     MENU_ITEM_FLASH,
     MENU_ITEM_XBR, /* Video > Effects > xBR: the present pass's, or the OpenGL picture
                     * pass's at Internal 2x and up */
-    MENU_ITEM_HD_FAST /* Video > Fast HD pack drawing: the OpenGL picture pass's, at Internal 2x and up */
+    MENU_ITEM_HD_FAST, /* Video > Fast HD pack drawing: the OpenGL picture pass's, at Internal 2x and up */
+    MENU_ITEM_GPU_MODELS /* Video > 3D models on the GPU: likewise */
 } MenuItemId;
 
 /* The stored settings (settings.txt in the user directory, see paths.h;
@@ -211,6 +212,8 @@ void Menu_SetPlatformItems(int windows, int window_modes, int update_check);
  * it, or at console resolution, the Video menu's HD items could show
  * nothing: they are dimmed with the reason beside them. */
 void Menu_SetHdPicture(int on);
+/* GlPicture_ModelsRefused: Video > 3D models on the GPU says why it is off. */
+void Menu_SetModelsRefused(int how);
 /* Whether the backend runs the present pass (present_pass.h: the desktop
  * OpenGL presenter, or OpenGL ES 3). Without it Video > Color, CRT scanlines, Reduce
  * flashes and Sharp bilinear would do nothing, and xBR needs the OpenGL

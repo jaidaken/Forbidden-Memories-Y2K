@@ -161,9 +161,9 @@ enum { SUB_SCALE, SUB_MENU_SIZE, SUB_SPEED, SUB_FPS, SUB_CHEATS, SUB_TRACE, SUB_
 #endif
 #define RESOLUTION_8X_HINT "needs a strong graphics card"
 #ifdef __ANDROID__
-#define VIDEO_ITEMS 16 /* with Screen rotation */
+#define VIDEO_ITEMS 17 /* with Screen rotation */
 #else
-#define VIDEO_ITEMS 15
+#define VIDEO_ITEMS 16
 #endif
 /* Replays (notes/replays.md): File > Play replay... and Stop replay, Game > Record replay and Record replay from
  * boot..., File > Replay (the replay remote's rows), and File > My replays on Android (the app's own
@@ -205,6 +205,7 @@ static Menu menus[MENU_COUNT] = {
               {"Resolution", 0, ITEM_SUBMENU, 0, -1, SUB_RESOLUTION},
               {"HD text", 0, ITEM_CHECK, MENU_ITEM_HD_TEXT, SET_HD_TEXT},
               {"Fast HD pack drawing", 0, ITEM_SUBMENU, MENU_ITEM_HD_FAST, -1, SUB_HD_FAST},
+              {"3D models on the GPU", 0, ITEM_CHECK, MENU_ITEM_GPU_MODELS, SET_GPU_MODELS},
               {"Anti-aliasing", 0, ITEM_SUBMENU, 0, -1, SUB_ANTIALIAS},
               {"Filtering", 0, ITEM_SUBMENU, MENU_ITEM_FILTER, -1, SUB_FILTER, ITEM_GROUP_BREAK},
               {"VSync", 0, ITEM_CHECK, MENU_ITEM_VSYNC, SET_VSYNC},
@@ -1209,7 +1210,7 @@ void Menu_SetPlatformItems(int windows, int window_modes, int update_check)
     }
 }
 
-static int hd_picture, present_pass = 1;
+static int hd_picture, present_pass = 1, models_refused;
 
 /* Video > Resolution rows. A scale the picture could not be made at
  * (Memories_ScaleRefused) is dimmed with the reason beside it, and so is every
@@ -1332,9 +1333,14 @@ static void update_effect_items(int console, const char *no_picture)
 
 /* HD text takes effect in the OpenGL pass at Internal 2x and up; the
  * opponent's name also at 1x, where the software GPU draws it. */
+static const char *models_why(void)
+{
+    return models_refused == 2 ? "not with this graphics driver" : "off for now: a graphics error";
+}
+
 static void update_hd_items(void)
 {
-    static const int ids[] = {MENU_ITEM_HD_TEXT, MENU_ITEM_OPPONENT_NAME, MENU_ITEM_PGXP, MENU_ITEM_HD_FAST};
+    static const int ids[] = {MENU_ITEM_HD_TEXT, MENU_ITEM_OPPONENT_NAME, MENU_ITEM_PGXP, MENU_ITEM_HD_FAST, MENU_ITEM_GPU_MODELS};
     int console = Settings_Get(SET_INTERNAL_SCALE) < 2;
 #ifdef __ANDROID__ /* the system's GL is GLES (sdl.c, es_wanted) */
     const char *hd_why = !hd_picture ? "needs OpenGL ES 3" : console ? "needs Internal 2x" : NULL;
@@ -1346,13 +1352,17 @@ static void update_hd_items(void)
     int menu, item;
     unsigned i;
     for (i = 0; i < sizeof(ids) / sizeof(ids[0]); i++) {
-        Menu_SetItemEnabled(ids[i], !(ids[i] == MENU_ITEM_OPPONENT_NAME ? name_why : hd_why));
+        const char *why = ids[i] == MENU_ITEM_OPPONENT_NAME ? name_why : hd_why;
+        if (ids[i] == MENU_ITEM_GPU_MODELS && models_refused && !why) why = models_why();
+        Menu_SetItemEnabled(ids[i], !why);
     }
     for (menu = 0; menu < MENU_COUNT; menu++) {
         for (item = 0; item < menus[menu].count; item++) {
             for (i = 0; i < sizeof(ids) / sizeof(ids[0]); i++) {
                 if (menus[menu].items[item].id == ids[i]) {
                     menus[menu].items[item].shortcut = ids[i] == MENU_ITEM_OPPONENT_NAME ? name_why : hd_why;
+                    if (ids[i] == MENU_ITEM_GPU_MODELS && models_refused && !hd_why)
+                        menus[menu].items[item].shortcut = models_why();
                 }
             }
         }
@@ -1363,6 +1373,13 @@ static void update_hd_items(void)
     update_effect_items(console, "needs OpenGL 3");
 #endif
     update_resolution_rows();
+}
+
+void Menu_SetModelsRefused(int how)
+{
+    if (models_refused == how) return;
+    models_refused = how;
+    update_hd_items();
 }
 
 void Menu_SetHdPicture(int on)

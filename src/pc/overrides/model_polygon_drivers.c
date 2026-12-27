@@ -49,7 +49,9 @@
 #include "types.h"
 #include "pc/compat/gte.h"
 #include "pc/compat/pgxp.h"
+#include "pc/render/gpu_model.h"
 #ifdef MEMORIES_PC
+#include "pc/cards/battle_models.h"
 #include "pc/cards/fields.h"
 #endif
 #include <stddef.h>
@@ -79,7 +81,7 @@ static void unmirror_field_centre(u32 uv[4], const u8 *vertices, const unsigned 
     int i;
     unsigned short quad_uv[4];
     int z[4];
-    if (corners != 4 || !Fields_UnmirrorCentre()) return;
+    if (corners != 4 || !Fields_UnmirrorCentre() || BattleModels_SortingMonster()) return;
     for (i = 0; i < 4; i++) {
         quad_uv[i] = (unsigned short)(uv[i] & 0xffff);
         z[i] = ((const int16_t *)(vertices + vertex[i] * 8))[2];
@@ -114,6 +116,17 @@ static void exact_from_gte(Exact *exact, unsigned slot)
     exact->known = Memories_GtePrecise(slot, &exact->xyw[0], &exact->xyw[1], &exact->xyw[2]);
 }
 
+/* A model the GPU draws (gpu_model.h): its mesh is taken from the records the
+ * drivers go through, and after that they make no polygons of it. */
+void Model_GpuUnit(const u32 *ot, u32 shift)
+{
+    if (GpuModel_Active()) {
+        GpuModel_Unit(gModel_bCurrentDrawMode, gModel_dwPolyFt3Template, gModel_dwPolyFt4Template,
+                      gModel_dwPolyGt3Template, gModel_dwPolyGt4Template, gModel_dwTpageBlendRateBits,
+                      gModel_dwSecondPassClutBits, gModel_bBlendRateActive, ot[1], shift & 31);
+    }
+}
+
 static u32 *draw(u32 *scratch, const Driver *kind)
 {
     static u32 *const templates[2][2] = {{&gModel_dwPolyFt3Template, &gModel_dwPolyGt3Template}, {&gModel_dwPolyFt4Template, &gModel_dwPolyGt4Template}};
@@ -133,6 +146,17 @@ static u32 *draw(u32 *scratch, const Driver *kind)
     u32 page_bits = gModel_dwTpageBlendRateBits, second_clut = gModel_dwSecondPassClutBits, *cache = (u32 *)(uintptr_t)gModel_dwLitColorCacheBase;
     const int mode = gModel_bCurrentDrawMode;
     const u32 *shared_colors = NULL;
+    if (count && GpuModel_Active()) {
+        int bytes = GpuModel_Block((kind->quad ? GPU_MODEL_QUAD : 0u) | (kind->gouraud ? GPU_MODEL_GOURAUD : 0u) |
+                                       (kind->cull ? GPU_MODEL_CULL : 0u) | (kind->window ? GPU_MODEL_WINDOW : 0u) |
+                                       (kind->translucent ? GPU_MODEL_TRANSLUCENT : 0u) |
+                                       (kind->shared ? GPU_MODEL_SHARED : 0u),
+                                   count, stride, scratch[4], (u32)(uintptr_t)polygon, scratch[6], scratch[7], scratch[9]);
+        if (bytes >= 0) {
+            gGraphics_pPacketWorkCursor = scratch[4] + (u32)bytes;
+            return (u32 *)(uintptr_t)(scratch[0] + 8);
+        }
+    }
     if (count && kind->translucent) {
         const u32 *first = (const u32 *)(polygon + (kind->window ? 4 : 0));
         color |= 0x02000000u;
@@ -388,6 +412,11 @@ u32 *Model_PrepareSharedPrimitiveCaches(u32 *scratch)
     const u32 *primitive = (const u32 *)(uintptr_t)scratch[0];
     const int mode = gModel_bCurrentDrawMode;
     unsigned count;
+    if (GpuModel_Active() &&
+        GpuModel_Shared(primitive[1], scratch[6] + primitive[2] * 8, scratch[7] + primitive[3] * 8, primitive[4],
+                        scratch[8] + primitive[5] * 8, scratch[9] + primitive[6] * 8)) {
+        return (u32 *)(uintptr_t)(scratch[0] + 0x1c);
+    }
     Memories_GteWriteData(6, gModel_dwPolyGt3Template & 0x00ffffffu);
     if ((count = primitive[1]) != 0) {
         const u8 *source = (const u8 *)(uintptr_t)scratch[6] + primitive[2] * 8;
@@ -441,6 +470,9 @@ static u32 *outline(u32 *scratch, int quad, int gouraud, int window, int shared)
     const int corners = quad ? 4 : 3;
     const u32 line = quad ? gModel_dwLineF3Template : gModel_dwLineF4Template;
     unsigned count = (s32)gModel_bCurrentDrawMode == 1 ? 0 : primitive[0] >> 16;
+    if (GpuModel_Active()) {
+        GpuModel_Unknown();
+    }
     for (; count; count--, polygon += stride) {
         const u16 *half = (const u16 *)(polygon + (window ? 4 : 0));
         u32 screen[4], *entry, *out = packet + 1;

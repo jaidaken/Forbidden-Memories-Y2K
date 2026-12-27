@@ -21,6 +21,7 @@
 #include "pc/mods/mods.h"
 #include "pc/debug/recorder.h"
 #include "pc/platform/platform.h"
+#include "pc/render/gpu_model.h"
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
@@ -363,6 +364,7 @@ static int write_state(MemoriesState *state, NativeEntry *entry, int *error)
     MemoriesStateField field;
     int failed;
     hold(1);
+    GpuModel_InPackets(1); /* as the fixed backend's save (state.c) */
     Memories_StateWrite(state, "YFMSTATE", 8);
     Memories_StateWrite(state, header, sizeof(header));
     field = (MemoriesStateField){entry, sizeof(*entry)};
@@ -403,6 +405,7 @@ static int write_state(MemoriesState *state, NativeEntry *entry, int *error)
         failed = -1;
         *error = ENOMEM;
     }
+    GpuModel_InPackets(0);
     hold(0);
     return failed;
 }

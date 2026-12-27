@@ -1,0 +1,887 @@
+/* The OpenGL side of the models the GPU draws (gpu_model.h), included by
+ * gl_picture.c. A marker met in the replay becomes a run of its own among the
+ * runs, drawn from the mesh's vertices, which stay in the GPU's memory, in the
+ * order the pose gives its polygons: the table's, so what blends, fades or
+ * subtracts does it over what lies under, as the polygons would. No depth buffer
+ * and no picture of its own: the picture's pass is never left for a model, which
+ * is what a tile GPU wants.
+ *
+ * The vertex shader is the GTE: RTPS and NCCS in the same whole numbers (32
+ * bits, products split where the console's adder has 44), so a corner stands on
+ * the pixel the drivers would have put it on and has the colour they would have
+ * given it. Which polygons are drawn the pose says already. A vertex holds the
+ * corners of its whole polygon, which can belong to several parts: which end of
+ * its texels the console leaves out hangs on all of them (texel_left_out).
+ *
+ * The fragment shader is the picture's own (fragment_source with MODEL): what
+ * no model's polygon can be is left out of it, and nothing else. */
+#define MODEL_ROWS 64           /* models drawn in one flush: past them it is flushed */
+#define POSE_VIEW (GPU_MODEL_PARTS * 4) /* the texel of a row where the view begins: four */
+#define POSE_WIDTH (POSE_VIEW + 4)
+#define MODEL_LOOK 120          /* flushes with models from one look for an OpenGL error to the next */
+#define POSE_UNIT 8             /* past the units the picture's program has */
+
+typedef struct ModelVertex {
+    int16_t corner[4][4], normal[4];
+    uint8_t uv[8];
+    uint16_t words[4]; /* palette, its solid copy, page, own corner | kind << 8 */
+    uint8_t window[4]; /* mask x, y, offset x, y, as the E2 word has them */
+} ModelVertex;
+typedef struct GlModelMesh {
+    unsigned generation;
+    GLuint buffer, array;
+    uint16_t *first;   /* each polygon's first vertex */
+} GlModelMesh;
+typedef struct ModelRow {
+    uint32_t pose;
+    int offset_x, offset_y, slot;
+} ModelRow;
+typedef struct ModelProgram {
+    GLuint name;
+    int xbr;
+    GLint picture_size, scale, shift, corner, pass, tex_xbr, row, aside, pose, vram, banks;
+} ModelProgram;
+static GlModelMesh gl_meshes[GPU_MODEL_MESHES];
+static ModelRow model_rows[MODEL_ROWS];
+static uint32_t model_texels[MODEL_ROWS][POSE_WIDTH][4];
+static int model_row_count;
+/* MODELS_NOT_HERE: for the rest of the session, this driver did not draw the
+ * sample as it should (models_try). MODELS_NOT_NOW: an error came of drawing
+ * models, a moment's lack of memory it may be: until there is another context or
+ * scale (models_lapse), MODELS_CHANCES times. */
+enum { MODELS_NOT_NOW = 1, MODELS_NOT_HERE, MODELS_CHANCES = 3 };
+static int models_refused, models_lapsed;
+static int models_tried[2];     /* in this context, as models_unlinked */
+static int models_unlinked[2];  /* no program in this context, without xBR and with */
+static uint16_t *model_order;   /* the flush's triangles, as numbers of their meshes' vertices */
+static size_t model_order_count, model_order_room;
+static GLuint model_pose_texture, model_order_buffer;
+static ModelProgram model_program, model_check;
+static unsigned model_flushes;
+static int check_forgotten;
+static unsigned model_bank_stamps[SOFT_GPU_BANKS]; /* SoftGpu_BankStamp as each layer took its bank whole */
+static struct {
+    unsigned drawn, polygons, triangles, checked, wrong_place, wrong_light, wrong_texels;
+} model_stats;
+
+#ifdef __APPLE__
+#define MODEL_VERSION "#version 150\n"
+#else
+#define MODEL_VERSION "#version 130\n"
+#endif
+
+static const char *model_vertex_source = MODEL_VERSION
+    "uniform usampler2D pose;\n"
+    "uniform int row;\n"
+    "uniform int aside;\n"      /* a widescreen target's margin */
+    "uniform int scale;\n"
+    "uniform float shift;\n"    /* triangle()'s, and flag 64 */
+    "uniform int corner;\n"
+    "uniform vec2 picture_size;\n"
+    "in ivec4 corner0;\n"
+    "in ivec4 corner1;\n"
+    "in ivec4 corner2;\n"
+    "in ivec4 corner3;\n"
+    "in ivec4 normal0;\n"
+    "in ivec4 uv01;\n"
+    "in ivec4 uv23;\n"
+    "in ivec4 words;\n"
+    "in ivec4 window_word;\n"
+    "noperspective out float q;\n"
+    "noperspective out vec2 ppos;\n"
+    "noperspective out vec2 uv;\n"
+    "noperspective out vec3 rgb;\n"
+    "flat out int flags;\n"
+    "flat out ivec4 page;\n"
+    "flat out ivec4 mode;\n"
+    "flat out ivec4 bounds;\n"
+    "flat out ivec4 window;\n"
+    "#ifdef CHECK\n"
+    "uniform vec2 check_size;\n"
+    "flat out uvec4 checked;\n"
+    "#endif\n"
+    "int half_low(uint w) { return int(w << 16) >> 16; }\n"
+    "int half_high(uint w) { return int(w) >> 16; }\n"
+    "uvec4 pose_at(int part, int i) { return texelFetch(pose, ivec2(part * 4 + i, row), 0); }\n"
+    /* t + (m . v) / 4096, rounded down: the products are up to 30 bits, their sum is not. */
+    "int line(ivec3 m, ivec3 v, int t) {\n"
+    "    ivec3 p = m * v, hi = p >> 12, lo = p & 4095;\n"
+    "    return t + hi.x + hi.y + hi.z + ((lo.x + lo.y + lo.z) >> 12);\n"
+    "}\n"
+    /* (q * m + o) / 65536, rounded down: q has 17 bits and m 16. */
+    "int scaled(int q, int m, int o) {\n"
+    "    return ((q >> 8) * m + (o >> 8) + (((q & 255) * m + (o & 255)) >> 8)) >> 8;\n"
+    "}\n"
+    "int divide(int h, int z) {\n"
+    "    if (h >= z * 2) return 131071;\n"
+    "    int s = 0, d = z;\n"
+    "    if (d < 256) { d <<= 8; s += 8; }\n"
+    "    if (d < 4096) { d <<= 4; s += 4; }\n"
+    "    if (d < 16384) { d <<= 2; s += 2; }\n"
+    "    if (d < 32768) { d <<= 1; s += 1; }\n"
+    "    int n = h << s, i = (d - 32704) >> 7;\n"
+    "    int u = int(texelFetch(pose, ivec2(i, TABLE_ROW), 0).r);\n"
+    "    d = (33554560 - d * u) >> 8;\n"
+    "    d = (128 + d * u) >> 8;\n"
+    "    n = (n * (d >> 8) + ((n * (d & 255) + 32768) >> 8)) >> 8;\n"
+    "    return min(n, 131071);\n"
+    "}\n"
+    /* RTPS: where the corner stands, in whole pixels of the console; and its depth, as PGXP has it. */
+    "ivec2 project(ivec4 v, uvec4 view, out float depth) {\n"
+    "    uvec4 a = pose_at(v.w, 0), b = pose_at(v.w, 1);\n"
+    "    ivec3 r2 = ivec3(half_low(a.w), half_high(a.w), half_low(b.x));\n"
+    "    int x = line(ivec3(half_low(a.x), half_high(a.x), half_low(a.y)), v.xyz, int(b.y));\n"
+    "    int y = line(ivec3(half_high(a.y), half_low(a.z), half_high(a.z)), v.xyz, int(b.z));\n"
+    "    int z = line(r2, v.xyz, int(b.w));\n"
+    "    int n = divide(int(view.x), clamp(z, 0, 65535));\n"
+    "    ivec2 at = ivec2(scaled(n, clamp(x, -32768, 32767), int(view.y)), scaled(n, clamp(y, -32768, 32767), int(view.z)));\n"
+    "    depth = max(float(int(b.w)) + dot(vec3(r2), vec3(v.xyz)) / 4096.0, 1.0);\n"
+    "    return clamp(at, -1024, 1023);\n"
+    "}\n"
+    /* NCCS. */
+    "ivec3 light(ivec4 n, uvec4 view1, uvec4 view2, uint tint) {\n"
+    "    uvec4 a = pose_at(n.w, 2);\n"
+    "    int l22 = half_low(pose_at(n.w, 3).x);\n"
+    "    ivec3 ir = clamp(ivec3(line(ivec3(half_low(a.x), half_high(a.x), half_low(a.y)), n.xyz, 0),\n"
+    "                           line(ivec3(half_high(a.y), half_low(a.z), half_high(a.z)), n.xyz, 0),\n"
+    "                           line(ivec3(half_low(a.w), half_high(a.w), l22), n.xyz, 0)), 0, 32767);\n"
+    "    ivec3 c = clamp(ivec3(line(ivec3(half_low(view1.x), half_high(view1.x), half_low(view1.y)), ir, int(view2.y)),\n"
+    "                          line(ivec3(half_high(view1.y), half_low(view1.z), half_high(view1.z)), ir, int(view2.z)),\n"
+    "                          line(ivec3(half_low(view1.w), half_high(view1.w), half_low(view2.x)), ir, int(view2.w))), 0, 32767);\n"
+    "    return min((ivec3(int(tint & 255u), int((tint >> 8) & 255u), int((tint >> 16) & 255u)) * c) >> 12, 255);\n"
+    "}\n"
+    /* Which end of the texels the console leaves out (gl_picture.c, texel_left_out). */
+    "int left_out(ivec2 d1, ivec2 d2, int t1, int t2) {\n"
+    "    int area = d1.x * d2.y - d2.x * d1.y;\n"
+    "    int across = t1 * d2.y - t2 * d1.y, down = d1.x * t2 - d2.x * t1, slope = across != 0 ? across : down;\n"
+    "    if (area == 0 || slope == 0 || (slope > 0) == (area > 0)) return 1;\n"
+    "    return abs(slope) >= abs(area) ? 2 : 0;\n"
+    "}\n"
+    "void main() {\n"
+    "    uvec4 view = texelFetch(pose, ivec2(POSE_VIEW, row), 0), view1 = texelFetch(pose, ivec2(POSE_VIEW + 1, row), 0);\n"
+    "    uvec4 view2 = texelFetch(pose, ivec2(POSE_VIEW + 2, row), 0), look = texelFetch(pose, ivec2(POSE_VIEW + 3, row), 0);\n"
+    "    int kind = words.w >> 8, own = words.w & 255;\n"
+    "    bool quad = (kind & 1) != 0;\n"
+    "    float d0, d1, d2, depth;\n"
+    "    ivec2 s0 = project(corner0, view, d0), s1 = project(corner1, view, d1), s2 = project(corner2, view, d2), at;\n"
+    "    if (own == 0) { at = s0; depth = d0; }\n"
+    "    else if (own == 1) { at = s1; depth = d1; }\n"
+    "    else if (own == 2) { at = s2; depth = d2; }\n"
+    "    else at = project(corner3, view, depth);\n"
+    "    ivec2 t0 = uv01.xy, t1 = uv01.zw, t2 = uv23.xy, t3 = quad ? uv23.zw : uv23.xy;\n"
+    "    bounds = ivec4(min(min(t0, t1), min(t2, t3)), max(max(t0, t1), max(t2, t3)));\n"
+    "    if (bounds.z > bounds.x) {\n"
+    "        int rule = left_out(s1 - s0, s2 - s0, t1.x - t0.x, t2.x - t0.x);\n"
+    "        if (rule == 1) bounds.z--;\n"
+    "        if (rule == 2) bounds.x++;\n"
+    "    }\n"
+    "    if (bounds.w > bounds.y) {\n"
+    "        int rule = left_out(s1 - s0, s2 - s0, t1.y - t0.y, t2.y - t0.y);\n"
+    "        if (rule == 1) bounds.w--;\n"
+    "        if (rule == 2) bounds.y++;\n"
+    "    }\n"
+    /* The tint (GpuModel_Page, GpuModel_Blends): look.y has 1 it blends, 2 it says how, 4 the solid palettes, 8 depths. */
+    "    int tpage = words.z, clut = (look.y & 4u) != 0u ? words.y : words.x, bits = int(look.z);\n"
+    "    if ((kind & 16) == 0) tpage |= bits;\n"
+    "    else if ((look.y & 2u) != 0u) tpage = (tpage & ~96) | bits;\n"
+    "    bool semi = (kind & 16) != 0 || (look.y & 1u) != 0u, precise = (look.y & 8u) != 0u;\n"
+    "    int deep = (tpage >> 7) & 3;\n"
+    "    ivec2 t = own == 0 ? t0 : own == 1 ? t1 : own == 2 ? t2 : t3;\n"
+    "    at += ivec2(half_low(view.w) + aside, half_high(view.w));\n"
+    "    vec2 position = vec2(at * scale) + shift;\n"
+    "    q = precise ? 1.0 / depth : 1.0;\n"
+    "    uv = precise ? vec2(t) * q : vec2(t);\n"
+    "    ppos = position;\n"
+    "    rgb = vec3(light(normal0, view1, view2, look.x));\n"
+    "    flags = 4 | (semi ? 2 : 0) | (precise ? 32 : 0) | (corner != 0 ? 64 : 0);\n"
+    "    page = ivec4((tpage & 15) * 64, ((tpage >> 4) & 1) * 256, (clut & 63) * 16, (clut >> 6) & 511);\n"
+    "    mode = ivec4(deep == 3 ? 2 : deep, (tpage >> 5) & 3, int(look.y >> 8) & 255, int(look.y >> 16) & 255);\n"
+    "    window = ivec4(window_word.xy * 8, (window_word.zw & window_word.xy) * 8);\n"
+    "    gl_Position = vec4(position.x / picture_size.x * 2.0 - 1.0, position.y / picture_size.y * 2.0 - 1.0, 0.0, 1.0);\n"
+    "#ifdef CHECK\n"
+    "    ivec3 lit = ivec3(rgb + 0.5);\n"
+    "    checked = uvec4(uint(at.x & 65535) | uint(at.y & 65535) << 16, uint(lit.x | lit.y << 8 | lit.z << 16),\n"
+    "                    uint(bounds.x | bounds.y << 8 | bounds.z << 16) | uint(bounds.w) << 24, uint(tpage) | uint(clut) << 16);\n"
+    "    gl_PointSize = 1.0;\n"
+    "    gl_Position = vec4((vec2(gl_VertexID & 1023, gl_VertexID >> 10) + 0.5) / check_size * 2.0 - 1.0, 0.0, 1.0);\n"
+    "#endif\n"
+    "}\n";
+
+static const char *model_check_source = MODEL_VERSION
+    "flat in uvec4 checked;\n"
+    "out uvec4 fragment;\n"
+    "void main() { fragment = checked; }\n";
+
+static int model_link(ModelProgram *p, const char *fragment, const char *vertex_defines, const char *defines)
+{
+    static const char *const others[6] = {"scratch", "entry_map", "place_map", "pack", "glyphs", "captured"}; /* 1, 3 to 7 */
+    static const char *const names[9] = {"corner0", "corner1", "corner2", "corner3", "normal0", "uv01", "uv23", "words", "window_word"};
+    char view[96];
+    GLuint vs, fs, made;
+    GLint ok = 0;
+    int i;
+    snprintf(view, sizeof(view), "#define POSE_VIEW %d\n#define TABLE_ROW %d\n%s", POSE_VIEW, MODEL_ROWS, vertex_defines);
+    vs = compile(GL_VERTEX_SHADER, model_vertex_source, view, NULL);
+    fs = vs ? compile(GL_FRAGMENT_SHADER, fragment, defines, NULL) : 0;
+    if (!fs) {
+        if (vs) gl_DeleteShader(vs);
+        return 0;
+    }
+    made = gl_CreateProgram();
+    gl_AttachShader(made, vs);
+    gl_AttachShader(made, fs);
+    for (i = 0; i < 9; i++) gl_BindAttribLocation(made, (GLuint)i, names[i]);
+    gl_LinkProgram(made);
+    gl_DeleteShader(vs);
+    gl_DeleteShader(fs);
+    gl_GetProgramiv(made, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[2048];
+        gl_GetProgramInfoLog(made, sizeof(log), NULL, log);
+        fprintf(stderr, "memories-pc: OpenGL picture: models: %s\n", log);
+        gl_DeleteProgram(made);
+        return 0;
+    }
+    p->name = made;
+    p->picture_size = gl_GetUniformLocation(made, "picture_size");
+    p->scale = gl_GetUniformLocation(made, "scale");
+    p->shift = gl_GetUniformLocation(made, "shift");
+    p->corner = gl_GetUniformLocation(made, "corner");
+    p->pass = gl_GetUniformLocation(made, "pass");
+    p->tex_xbr = gl_GetUniformLocation(made, "tex_xbr");
+    p->row = gl_GetUniformLocation(made, "row");
+    p->aside = gl_GetUniformLocation(made, "aside");
+    p->pose = gl_GetUniformLocation(made, "pose");
+    p->vram = gl_GetUniformLocation(made, "vram");
+    p->banks = gl_GetUniformLocation(made, "banks");
+    /* The samplers no model needs, each on the unit it has in the picture's program: left on 0, where VRAM is, one that a
+     * driver keeps would be of another type than it, which no draw may have. */
+    gl_UseProgram(made);
+    for (i = 0; i < 6; i++) gl_Uniform1i(gl_GetUniformLocation(made, others[i]), i ? i + 2 : 1);
+    gl_UseProgram(program);
+    return 1;
+}
+
+static void model_drop(GlModelMesh *g)
+{
+    if (g->buffer) gl_DeleteBuffers(1, &g->buffer);
+    if (g->array) glDeleteVertexArrays_(1, &g->array);
+    free(g->first);
+    memset(g, 0, sizeof(*g));
+}
+
+static int models_ready(void);
+static void models_refuse(int how, const char *why)
+{
+    if (models_refused) return;
+    models_refused = how;
+    fprintf(stderr, "memories-pc: OpenGL picture: 3D models on the GPU off for %s, their polygons are drawn as with the setting off: "
+            "%s (%s)\n", how == MODELS_NOT_HERE ? "this session" : "now", why, (const char *)glGetString(GL_RENDERER));
+}
+
+/* Another context or scale: other memory. */
+static void models_lapse(void)
+{
+    if (models_refused != MODELS_NOT_NOW || models_lapsed == MODELS_CHANCES) return;
+    models_lapsed++;
+    models_refused = models_tried[0] = models_tried[1] = 0;
+}
+
+/* No error left from before. Some drivers without a context give one for ever. */
+static void models_quiet(void)
+{
+    int i;
+    for (i = 0; i < 16 && glGetError() != GL_NO_ERROR; i++) continue;
+}
+
+/* The mesh's vertices in the GPU's memory, put there when it is first drawn. */
+static GlModelMesh *model_mesh(GlModelMesh *g, const GpuModelMesh *m)
+{
+    ModelVertex *out;
+    int i, k, own, count = 0;
+    if (g->generation == m->generation) return g->buffer ? g : NULL;
+    model_drop(g);
+    g->generation = m->generation;
+    for (i = 0; i < m->polygon_count; i++) count += m->polygons[i].kind & GPU_MODEL_QUAD ? 4 : 3;
+    if (count > 0x10000) return NULL; /* its triangles are 16-bit numbers */
+    out = calloc((size_t)count, sizeof(*out));
+    g->first = malloc((size_t)m->polygon_count * sizeof(*g->first));
+    if (!out || !g->first) {
+        free(out);
+        return NULL;
+    }
+    for (i = 0, count = 0; i < m->polygon_count; i++) {
+        const GpuModelPolygon *p = &m->polygons[i];
+        const int corners = p->kind & GPU_MODEL_QUAD ? 4 : 3;
+        g->first[i] = (uint16_t)count;
+        for (own = 0; own < corners; own++) {
+            ModelVertex *v = &out[count++];
+            const GpuModelVector *n = &m->normals[p->normal[own]];
+            for (k = 0; k < 4; k++) {
+                const int c = k < corners ? k : 2;
+                const GpuModelVector *at = &m->vertices[p->vertex[c]];
+                v->corner[k][0] = at->x;
+                v->corner[k][1] = at->y;
+                v->corner[k][2] = at->z;
+                v->corner[k][3] = (int16_t)at->part;
+                v->uv[k * 2] = (uint8_t)p->uv[c];
+                v->uv[k * 2 + 1] = (uint8_t)(p->uv[c] >> 8);
+            }
+            v->normal[0] = n->x;
+            v->normal[1] = n->y;
+            v->normal[2] = n->z;
+            v->normal[3] = (int16_t)n->part;
+            v->words[0] = p->clut;
+            v->words[1] = (uint16_t)GpuModel_SolidClut(p->clut);
+            v->words[2] = p->page;
+            v->words[3] = (uint16_t)(own | p->kind << 8);
+            for (k = 0; k < 4; k++) v->window[k] = (uint8_t)(p->window >> (k * 5) & 0x1f);
+        }
+    }
+    gl_GenBuffers(1, &g->buffer);
+    glGenVertexArrays_(1, &g->array);
+    models_quiet();
+    glBindVertexArray_(g->array);
+    gl_BindBuffer(GL_ARRAY_BUFFER, g->buffer);
+    gl_BufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)count * sizeof(*out)), out, GL_STATIC_DRAW);
+    for (i = 0; i < 9; i++) gl_EnableVertexAttribArray((GLuint)i);
+    for (i = 0; i < 4; i++)
+        gl_VertexAttribIPointer((GLuint)i, 4, GL_SHORT, sizeof(*out), (const void *)(offsetof(ModelVertex, corner) + (size_t)i * 8));
+    gl_VertexAttribIPointer(4, 4, GL_SHORT, sizeof(*out), (const void *)offsetof(ModelVertex, normal));
+    gl_VertexAttribIPointer(5, 4, GL_UNSIGNED_BYTE, sizeof(*out), (const void *)offsetof(ModelVertex, uv));
+    gl_VertexAttribIPointer(6, 4, GL_UNSIGNED_BYTE, sizeof(*out), (const void *)(offsetof(ModelVertex, uv) + 4));
+    gl_VertexAttribIPointer(7, 4, GL_UNSIGNED_SHORT, sizeof(*out), (const void *)offsetof(ModelVertex, words));
+    gl_VertexAttribIPointer(8, 4, GL_UNSIGNED_BYTE, sizeof(*out), (const void *)offsetof(ModelVertex, window));
+    gl_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, model_order_buffer); /* the array keeps it; its words are each flush's */
+    glBindVertexArray_(vertex_array);
+    gl_BindBuffer(GL_ARRAY_BUFFER, 0);
+    free(out);
+    if (glGetError() != GL_NO_ERROR) { /* no room in video memory, say */
+        model_drop(g);
+        models_refuse(MODELS_NOT_NOW, "a model could not be put in its memory");
+        return NULL;
+    }
+    return g;
+}
+
+/* A pose as the vertex shader reads it, drawn with the drawing offset given. */
+static void pose_texels(const GpuModelPose *p, int offset_x, int offset_y, uint32_t (*texels)[4])
+{
+    int i;
+    for (i = 0; i < p->mesh->parts; i++) memcpy(texels[i * 4], p->part[i], sizeof(p->part[i]));
+    texels[POSE_VIEW][0] = p->h & 0xffffu;
+    texels[POSE_VIEW][1] = p->ofx;
+    texels[POSE_VIEW][2] = p->ofy;
+    texels[POSE_VIEW][3] = (uint16_t)offset_x | (uint32_t)(uint16_t)offset_y << 16;
+    memcpy(texels[POSE_VIEW + 1], p->color, 5 * sizeof(uint32_t));
+    memcpy(&texels[POSE_VIEW + 2][1], p->back, 3 * sizeof(uint32_t));
+    texels[POSE_VIEW + 3][0] = p->rgb;
+    texels[POSE_VIEW + 3][1] = (p->semi ? 1u : 0u) | (p->active ? 2u : 0u) | (p->solid ? 4u : 0u) |
+                               (Settings_Get(SET_PGXP) ? 8u : 0u) | (uint32_t)p->bank << 8 | (uint32_t)p->fade << 16;
+    texels[POSE_VIEW + 3][2] = p->page_bits;
+    texels[POSE_VIEW + 3][3] = 0;
+}
+
+/* The pose's row of this flush, made if it has none: -1 when they are all taken. */
+static int model_row(const GpuModelPose *p)
+{
+    ModelRow *r;
+    int i;
+    for (i = model_row_count - 1; i >= 0; i--) {
+        r = &model_rows[i];
+        if (r->pose == p->number && r->offset_x == state.offset_x && r->offset_y == state.offset_y) return i;
+    }
+    if (model_row_count == MODEL_ROWS) return -1;
+    r = &model_rows[model_row_count];
+    r->pose = p->number;
+    r->offset_x = state.offset_x;
+    r->offset_y = state.offset_y;
+    pose_texels(p, state.offset_x, state.offset_y, model_texels[model_row_count]);
+    return model_row_count++;
+}
+
+static void model_run(int row, int slot, int bank, size_t first, size_t count, int subtractive, int target)
+{
+    Run *run;
+    if (run_count == run_room) {
+        size_t room = run_room ? run_room * 2 : 64;
+        Run *more = realloc(runs, room * sizeof(*runs));
+        if (!more) return;
+        runs = more;
+        run_room = room;
+    }
+    run = &runs[run_count++];
+    memset(run, 0, sizeof(*run));
+    run->first = vertex_count; /* it has none of the picture's */
+    run->clip[0] = state.clip_x1;
+    run->clip[1] = state.clip_y1;
+    run->clip[2] = state.clip_x2;
+    run->clip[3] = state.clip_y2;
+    run->subtractive = subtractive;
+    run->wide = target;
+    run->model = slot + 1;
+    run->model_row = row;
+    run->model_bank = bank;
+    run->model_first = first;
+    run->model_count = count;
+}
+
+static void gp0(const uint32_t *words, size_t count);
+
+/* The marker whose data words are at `data`, into the picture and the
+ * widescreen target. */
+static void model_draw(const uint32_t *data)
+{
+    const GpuModelPose *p = GpuModel_Pose(data);
+    const uint32_t *list;
+    GlModelMesh *g = NULL;
+    uint32_t clut = 0, page = 0, i;
+    size_t first, room;
+    int slot, row, t;
+    if (!p) return;
+    slot = GpuModel_Slot(p);
+    /* A window the game left set is every polygon's until one of the model's own takes it away; and cards that began to
+     * burn since the pose was made take its polygons one by one. */
+    if (!models_ready() || SoftGpu_FadeRegions() || state.window_mask_x || state.window_mask_y ||
+        !(g = model_mesh(&gl_meshes[slot], p->mesh))) {
+        size_t total = GpuModel_Expand(data, GPU_MODEL_ROOM_PICTURE, &list);
+        const uint32_t *kept = batch_words;
+        batch_words = NULL; /* no precise vertices for these */
+        gp0(list, total);
+        batch_words = kept;
+        return;
+    }
+    t = wide_target(); /* first: a new one is made from what the picture holds before the model */
+    if ((row = model_row(p)) < 0) {
+        flush_runs();
+        row = model_row(p);
+    }
+    first = model_order_count;
+    if (first + data[2] * 6 > model_order_room) {
+        uint16_t *more;
+        for (room = model_order_room ? model_order_room : 16384; room < first + data[2] * 6;) room *= 2;
+        if (!(more = realloc(model_order, room * sizeof(*more)))) return;
+        model_order = more;
+        model_order_room = room;
+    }
+    for (i = data[1]; i < data[1] + data[2]; i++) {
+        const uint16_t which = p->order[i], v = g->first[which & 0x3fff];
+        uint16_t *to = model_order + model_order_count;
+        if (which & 0x4000) {
+            *to++ = v;
+            *to++ = (uint16_t)(v + 1);
+            *to++ = (uint16_t)(v + 2);
+        }
+        if (which & 0x8000) {
+            *to++ = (uint16_t)(v + 1);
+            *to++ = (uint16_t)(v + 2);
+            *to++ = (uint16_t)(v + 3);
+        }
+        model_order_count = (size_t)(to - model_order);
+    }
+    if (model_order_count > first) {
+        const int subtractive = p->semi && p->page_bits == 0x40u;
+        model_run(row, slot, p->bank, first, model_order_count - first, subtractive, -1);
+        if (t >= 0) {
+            state.clip_x2 += 2 * wide[t].margin;
+            model_run(row, slot, p->bank, first, model_order_count - first, subtractive, t);
+            state.clip_x2 -= 2 * wide[t].margin;
+        }
+    }
+    if (t >= 0) wide[t].drawn++;
+    model_stats.drawn++;
+    model_stats.polygons += data[2];
+    model_stats.triangles += (unsigned)(model_order_count - first) / 3;
+    GpuModel_Leaves(data, &clut, &page); /* and no window, as none was set */
+    state.clut_x = (int)(clut & 0x3f) * 16;
+    state.clut_y = (int)(clut >> 6 & 0x1ff);
+    set_page(page, 1);
+    state.fade = 0;
+}
+
+/* model_program in use, for a picture of w x h pixels, `at_scale` a word. */
+static void model_program_set(int at_scale, int w, int h)
+{
+    gl_UseProgram(model_program.name);
+    gl_Uniform1i(model_program.pose, POSE_UNIT);
+    gl_Uniform1i(model_program.vram, 0);
+    gl_Uniform1i(model_program.banks, 2);
+    gl_Uniform1i(model_program.scale, at_scale);
+    gl_Uniform2f(model_program.picture_size, (float)w, (float)h);
+    gl_Uniform1i(model_program.tex_xbr, tex_xbr_now);
+}
+
+/* What the vertex shader made of every polygon of a pose, against the CPU's
+ * numbers: the polygons that differ, in place, light and texels. 0: not looked at. */
+static int model_compare(const GlModelMesh *g, const GpuModelPose *p, int row, int offset_x, int offset_y,
+                         const GpuModelPoint *points, const uint32_t *lights, unsigned wrong[3])
+{
+    static GLuint texture, fbo;
+    static uint32_t *got;
+    static int rows;
+    int i, k, need, count = 0;
+    wrong[0] = wrong[1] = wrong[2] = 0;
+    for (i = 0; i < p->mesh->polygon_count; i++) count += p->mesh->polygons[i].kind & GPU_MODEL_QUAD ? 4 : 3;
+    need = (count + 1023) >> 10;
+    if (check_forgotten) texture = fbo = 0, rows = check_forgotten = 0; /* another context's */
+    if (!fbo || need > rows) {
+        if (fbo) gl_DeleteFramebuffers(1, &fbo);
+        if (texture) glDeleteTextures(1, &texture);
+        rows = need;
+        gl_ActiveTexture(GL_TEXTURE0 + POSE_UNIT + 1);
+        texture = make_texture(GL_RGBA32UI, 1024, rows, GL_RGBA_INTEGER, GL_UNSIGNED_INT);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        gl_ActiveTexture(GL_TEXTURE0);
+        fbo = make_framebuffer(texture);
+        got = realloc(got, (size_t)rows * 1024 * 16);
+        if (!fbo || !got) return 0;
+    }
+    gl_BindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glViewport(0, 0, 1024, rows);
+    gl_UseProgram(model_check.name);
+    gl_Uniform1i(model_check.pose, POSE_UNIT);
+    gl_Uniform1i(model_check.scale, 1);
+    gl_Uniform2f(model_check.picture_size, 1.0f, 1.0f);
+    gl_Uniform2f(gl_GetUniformLocation(model_check.name, "check_size"), 1024.0f, (float)rows);
+    gl_Uniform1i(model_check.row, row);
+    gl_Uniform1i(model_check.aside, 0);
+    if (!es) glEnable(0x8642); /* GL_PROGRAM_POINT_SIZE */
+    glBindVertexArray_(g->array);
+    glDrawArrays(GL_POINTS, 0, count);
+    glBindVertexArray_(vertex_array);
+    if (!es) glDisable(0x8642);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glReadPixels(0, 0, 1024, need, GL_RGBA_INTEGER, GL_UNSIGNED_INT, got);
+    gl_UseProgram(program);
+    for (i = 0; i < p->count; i++) {
+        const GpuModelPolygon *polygon = &p->mesh->polygons[p->order[i] & 0x3fff];
+        const int corners = polygon->kind & GPU_MODEL_QUAD ? 4 : 3, first = g->first[p->order[i] & 0x3fff];
+        const uint32_t clut = p->solid ? GpuModel_SolidClut(polygon->clut) : polygon->clut;
+        int place = 0, light = 0, texels = 0, lo_u = 255, lo_v = 255, hi_u = 0, hi_v = 0, axis;
+        Vertex v[4];
+        memset(v, 0, sizeof(v));
+        for (k = 0; k < corners; k++) {
+            v[k].x = points[polygon->vertex[k]].x;
+            v[k].y = points[polygon->vertex[k]].y;
+            v[k].u = polygon->uv[k] & 255;
+            v[k].v = polygon->uv[k] >> 8;
+            lo_u = v[k].u < lo_u ? v[k].u : lo_u;
+            hi_u = v[k].u > hi_u ? v[k].u : hi_u;
+            lo_v = v[k].v < lo_v ? v[k].v : lo_v;
+            hi_v = v[k].v > hi_v ? v[k].v : hi_v;
+        }
+        for (axis = 0; axis < 2; axis++) {
+            int *lo = axis ? &lo_v : &lo_u, *hi = axis ? &hi_v : &hi_u, rule = *hi > *lo ? texel_left_out(v, axis) : 0;
+            if (rule == 1) --*hi;
+            if (rule == 2) ++*lo;
+        }
+        for (k = 0; k < corners; k++) {
+            const uint32_t *at = got + (size_t)(first + k) * 4;
+            place |= at[0] != ((uint16_t)(v[k].x + offset_x) | (uint32_t)(uint16_t)(v[k].y + offset_y) << 16);
+            light |= at[1] != lights[polygon->normal[k]];
+            texels |= at[2] != ((uint32_t)lo_u | (uint32_t)lo_v << 8 | (uint32_t)hi_u << 16 | (uint32_t)hi_v << 24);
+            texels |= at[3] != (GpuModel_Page(p, polygon) | clut << 16);
+        }
+        wrong[0] += (unsigned)place;
+        wrong[1] += (unsigned)light;
+        wrong[2] += (unsigned)texels;
+    }
+    return 1;
+}
+
+/* A row of the flush, looked at (MEMORIES_GPU_MODELS_CHECK=shader). */
+static void model_check_row(int row)
+{
+    const uint32_t one[3] = {model_rows[row].pose, 0, 1};
+    const GpuModelPose *p = GpuModel_Pose(one);
+    const uint32_t whole[3] = {model_rows[row].pose, 0, p ? (uint32_t)p->count : 0};
+    const GpuModelPoint *points;
+    const uint32_t *lights, *list;
+    unsigned wrong[3];
+    if (!p) return;
+    GpuModel_Expand(whole, GPU_MODEL_ROOM_PICTURE, &list);
+    GpuModel_Made(GPU_MODEL_ROOM_PICTURE, &points, &lights);
+    if (!model_compare(&gl_meshes[GpuModel_Slot(p)], p, row, model_rows[row].offset_x, model_rows[row].offset_y, points, lights, wrong)) return;
+    model_stats.checked += (unsigned)p->count;
+    model_stats.wrong_place += wrong[0];
+    model_stats.wrong_light += wrong[1];
+    model_stats.wrong_texels += wrong[2];
+}
+
+/* Whether the driver does what the shaders ask: the vertex shader's numbers of a
+ * sample mesh read back, and a triangle of it drawn by the real program from a
+ * bank of one colour. Once a context and program, as the first mod that may draw models is there: a list of
+ * drivers would only have those someone has seen go wrong, and nothing else would
+ * tell of one that does. MEMORIES_GPU_MODELS_CHECK=refuse: it does not; =memory: no room, the first time. */
+static const char *models_try(int *how)
+{
+    enum { SIDE = 16, TEXEL = 0x2d6b };
+    static uint32_t texels[POSE_WIDTH][4];
+    static uint16_t bank[SIDE * SIDE];
+    const char *env = getenv("MEMORIES_GPU_MODELS_CHECK"), *why = NULL;
+    const GpuModelPoint *points;
+    const uint32_t *lights;
+    const GpuModelPose *p = GpuModel_Sample(&points, &lights);
+    GlModelMesh g = {0};
+    GLuint layer = 0, target = 0, fbo = 0;
+    unsigned wrong[3], generation = ~0u;
+    uint8_t pixel[4] = {0};
+    uint32_t want = 0;
+    int i;
+    ((GpuModelMesh *)p->mesh)->generation = generation; /* any but an empty place's */
+    *how = MODELS_NOT_NOW;
+    models_quiet();
+    if (!model_mesh(&g, p->mesh)) return "its memory";
+    pose_texels(p, 0, 0, texels);
+    texels[POSE_VIEW + 3][1] &= ~8u; /* without the depths */
+    gl_ActiveTexture(GL_TEXTURE0 + POSE_UNIT);
+    glBindTexture(GL_TEXTURE_2D, model_pose_texture);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, POSE_WIDTH, 1, GL_RGBA_INTEGER, GL_UNSIGNED_INT, texels);
+    gl_ActiveTexture(GL_TEXTURE0);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+    if (!model_compare(&g, p, 0, 0, 0, points, lights, wrong)) why = "no room to try it";
+    else if (env && !strcmp(env, "memory") && !models_lapsed) why = "no room to try it (a test)";
+    else if (wrong[0] || wrong[1] || wrong[2] || (env && !strcmp(env, "refuse"))) {
+        why = "the vertex shader's sums are not the console's";
+        *how = MODELS_NOT_HERE;
+    }
+    if (!why) {
+        for (i = 0; i < SIDE * SIDE; i++) bank[i] = TEXEL;
+        glGenTextures(1, &layer);
+        gl_ActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, layer);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
+        gl_TexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_R16UI, SIDE, SIDE, 1, 0, GL_RED_INTEGER, GL_UNSIGNED_SHORT, bank);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        gl_ActiveTexture(GL_TEXTURE0 + POSE_UNIT + 1);
+        target = make_texture(GL_RGBA8, SIDE, SIDE, GL_RGBA, GL_UNSIGNED_BYTE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        gl_ActiveTexture(GL_TEXTURE0);
+        fbo = make_framebuffer(target);
+        gl_BindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, SIDE, SIDE);
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        model_program_set(1, SIDE, SIDE);
+        gl_Uniform1i(model_program.row, 0);
+        gl_Uniform1i(model_program.aside, 0);
+        gl_Uniform1f(model_program.shift, 0.5f);
+        gl_Uniform1i(model_program.corner, 0);
+        gl_Uniform1i(model_program.pass, 0);
+        glBindVertexArray_(g.array);
+        glDrawArrays(GL_TRIANGLES, 0, 3); /* its first polygon */
+        glBindVertexArray_(vertex_array);
+        glReadPixels(SIDE / 2, SIDE / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+        gl_UseProgram(program);
+        for (i = 0; i < 3; i++) {
+            const int c = TEXEL >> (i * 5) & 31, lit = (int)(lights[0] >> (i * 8) & 255u), made = (c << 3 | c >> 2) * lit / 128;
+            const int off = pixel[i] - (made > 255 ? 255 : made);
+            if (off < -1 || off > 1) why = "a triangle does not come out as it should", *how = MODELS_NOT_HERE;
+            want |= (uint32_t)(made > 255 ? 255 : made) << (i * 8);
+        }
+        if (why)
+            fprintf(stderr, "memories-pc: OpenGL picture: models: the sample's pixel is %02x%02x%02x, not %06x\n", pixel[2], pixel[1], pixel[0],
+                    (unsigned)want);
+    }
+    if (glGetError() != GL_NO_ERROR) { /* what was wrong may come of it */
+        why = "an OpenGL error";
+        *how = MODELS_NOT_NOW;
+    }
+    gl_BindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (fbo) gl_DeleteFramebuffers(1, &fbo);
+    if (target) glDeleteTextures(1, &target);
+    if (layer) glDeleteTextures(1, &layer);
+    gl_ActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, banks_texture);
+    gl_ActiveTexture(GL_TEXTURE0);
+    model_drop(&g);
+    return why;
+}
+
+/* What drawing a model takes, made; 0: every model's polygons are drawn. */
+static int models_ready(void)
+{
+    static uint32_t table[POSE_WIDTH][4];
+    const int xbr = Settings_Get(SET_XBR) != 0;
+    ModelProgram made = {0};
+    GLint units = 0, vertex_units = 0;
+    int i;
+    if (models_refused || models_unlinked[xbr]) return 0;
+    if (model_program.name && model_program.xbr == xbr && models_tried[xbr]) return 1;
+    if (!vertex_array) return 0;
+    if (!model_pose_texture) {
+        models_quiet();
+        glGetIntegerv(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, &vertex_units);
+        glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &units);
+        if (vertex_units < 1 || units <= POSE_UNIT + 1) {
+            models_refuse(MODELS_NOT_HERE, "too few texture units");
+            return 0;
+        }
+        gl_ActiveTexture(GL_TEXTURE0 + POSE_UNIT);
+        model_pose_texture = make_texture(GL_RGBA32UI, POSE_WIDTH, MODEL_ROWS + 1, GL_RGBA_INTEGER, GL_UNSIGNED_INT);
+        for (i = 0; i <= 0x100; i++) table[i][0] = GpuModel_Reciprocal(i); /* the GTE's division table */
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, MODEL_ROWS, POSE_WIDTH, 1, GL_RGBA_INTEGER, GL_UNSIGNED_INT, table);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        gl_ActiveTexture(GL_TEXTURE0);
+        gl_GenBuffers(1, &model_order_buffer);
+        if (glGetError() != GL_NO_ERROR) {
+            glDeleteTextures(1, &model_pose_texture);
+            gl_DeleteBuffers(1, &model_order_buffer);
+            model_pose_texture = model_order_buffer = 0;
+            models_refuse(MODELS_NOT_NOW, "no room for the poses");
+            return 0;
+        }
+    }
+    /* The program there is stays until the other links: xBR turned off again has it. */
+    if (!model_link(&made, fragment_source, "", xbr ? "#define MODEL 1\n#define TEXTURE_XBR 1\n" : "#define MODEL 1\n") ||
+        (!models_tried[xbr] && !model_check.name && !model_link(&model_check, model_check_source, "#define CHECK 1\n", NULL))) {
+        if (made.name) gl_DeleteProgram(made.name);
+        models_unlinked[xbr] = 1;
+        return 0;
+    }
+    if (model_program.name) gl_DeleteProgram(model_program.name);
+    model_program = made;
+    model_program.xbr = xbr;
+    if (!models_tried[xbr]) {
+        int how;
+        const unsigned long long began = SoftGpu_Clock ? SoftGpu_Clock() : 0;
+        const char *why = models_try(&how);
+        models_tried[xbr] = 1;
+        if (why) models_refuse(how, why);
+        else fprintf(stderr, "memories-pc: OpenGL picture: 3D models on the GPU: the driver was tried in %u us\n",
+                     SoftGpu_Clock ? (unsigned)(SoftGpu_Clock() - began) : 0u);
+        if (!GpuModel_CheckShader()) {
+            gl_DeleteProgram(model_check.name);
+            memset(&model_check, 0, sizeof(model_check));
+        }
+        glBindTexture(GL_TEXTURE_2D, vram_texture); /* unit 0's, as the replay has it */
+    }
+    return !models_refused;
+}
+
+/* Before and after a step of drawing the flush's models, in one flush of
+ * MODEL_LOOK: whether an error came of it. A driver that goes wrong in play is
+ * not to leave the field empty; what a pack's image between two runs did is not
+ * the models'. */
+static void models_look(int after)
+{
+    if (model_flushes % MODEL_LOOK) return;
+    if (!after) models_quiet();
+    else if (glGetError() != GL_NO_ERROR) models_refuse(MODELS_NOT_NOW, "an OpenGL error in play");
+}
+
+/* Before a flush's runs: its poses and its triangles go up, once. */
+static void models_upload(void)
+{
+    int i;
+    if (!model_row_count) return;
+    model_flushes++;
+    models_look(0);
+    gl_ActiveTexture(GL_TEXTURE0 + POSE_UNIT);
+    glBindTexture(GL_TEXTURE_2D, model_pose_texture);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, POSE_WIDTH, model_row_count, GL_RGBA_INTEGER, GL_UNSIGNED_INT, model_texels);
+    gl_ActiveTexture(GL_TEXTURE0);
+    if (model_check.name) {
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_BLEND);
+        for (i = 0; i < model_row_count; i++) model_check_row(i);
+        glEnable(GL_SCISSOR_TEST);
+        glEnable(GL_BLEND);
+    }
+    /* By the array target: an element buffer's binding is a vertex array's. */
+    gl_BindBuffer(GL_ARRAY_BUFFER, model_order_buffer);
+    gl_BufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(model_order_count * sizeof(*model_order)), model_order, GL_STREAM_DRAW);
+    gl_BindBuffer(GL_ARRAY_BUFFER, 0);
+    model_program_set(scale, SOFT_GPU_WIDTH * scale, SOFT_GPU_HEIGHT * scale);
+    gl_UseProgram(program);
+    models_look(1);
+}
+
+/* A model's run, its target and scissor set, `program` in use before and after. */
+static void model_run_draw(const Run *run)
+{
+    const int smooth = run->wide < 0 ? picture_ms_fbo != 0 : wide[run->wide].ms_fbo != 0;
+    models_look(0);
+    gl_UseProgram(model_program.name);
+    gl_Uniform1i(model_program.row, run->model_row);
+    gl_Uniform1i(model_program.aside, run->wide < 0 ? 0 : wide[run->wide].margin);
+    gl_Uniform1f(model_program.shift, smooth ? 0.0f : 0.5f);
+    gl_Uniform1i(model_program.corner, smooth);
+    gl_Uniform1i(model_program.pass, run->subtractive ? 2 : 0);
+    if (run->subtractive) { /* every texel of it blends (gpu_model.c, GpuModel_Unit) */
+        gl_BlendEquation(GL_FUNC_REVERSE_SUBTRACT);
+        glBlendFunc(GL_ONE, GL_ONE);
+    }
+    glBindVertexArray_(gl_meshes[run->model - 1].array);
+    glDrawElements(GL_TRIANGLES, (GLsizei)run->model_count, GL_UNSIGNED_SHORT, (const void *)(run->model_first * sizeof(uint16_t)));
+    glBindVertexArray_(vertex_array);
+    if (run->subtractive) {
+        gl_BlendEquation(GL_FUNC_ADD);
+        glBlendFunc(GL_ONE, GL_SRC_ALPHA);
+    }
+    gl_UseProgram(program);
+    models_look(1);
+}
+
+static void models_flushed(void)
+{
+    model_row_count = 0;
+    model_order_count = 0;
+}
+
+/* The banks' layers are gone, or one's copy is. */
+static void models_banks_forget(void) { memset(model_bank_stamps, 0, sizeof(model_bank_stamps)); }
+
+/* What the flush's models sample: their banks whole, looked at (sync_banks) only
+ * when the service has written them since. */
+static void models_mark_banks(void)
+{
+    size_t r;
+    for (r = 0; r < run_count; r++) {
+        const int bank = runs[r].model ? runs[r].model_bank : 0;
+        if (!bank || SoftGpu_BankStamp(bank) == model_bank_stamps[bank]) continue;
+        model_bank_stamps[bank] = SoftGpu_BankStamp(bank);
+        memset(bank_marks[bank].rows, 0xff, sizeof(bank_marks[bank].rows));
+        bank_marks[bank].any = 1;
+    }
+}
+
+static void models_log(void)
+{
+    if (!model_stats.drawn) return;
+    LOG(LOG_FRAMES, "OpenGL picture: models on the GPU over 120 replays: %u drawn (%u polygons, %u triangles)", model_stats.drawn,
+        model_stats.polygons, model_stats.triangles);
+    if (model_stats.checked)
+        LOG(LOG_FRAMES, "models on the GPU, the shader against the CPU: %u polygons, wrong: %u place, %u light, %u texels",
+            model_stats.checked, model_stats.wrong_place, model_stats.wrong_light, model_stats.wrong_texels);
+    memset(&model_stats, 0, sizeof(model_stats));
+}
+
+static void models_forget(void)
+{
+    int i;
+    for (i = 0; i < GPU_MODEL_MESHES; i++) free(gl_meshes[i].first);
+    memset(gl_meshes, 0, sizeof(gl_meshes));
+    memset(&model_program, 0, sizeof(model_program));
+    memset(&model_check, 0, sizeof(model_check));
+    model_pose_texture = model_order_buffer = 0;
+    models_tried[0] = models_tried[1] = models_unlinked[0] = models_unlinked[1] = 0; /* another context, another try */
+    models_lapse();
+    check_forgotten = 1;
+    models_flushed();
+    models_banks_forget();
+    GpuModel_SetPicture(0);
+}
+
+static void models_delete(void)
+{
+    int i;
+    for (i = 0; i < GPU_MODEL_MESHES; i++) model_drop(&gl_meshes[i]);
+    if (model_program.name) gl_DeleteProgram(model_program.name);
+    if (model_check.name) gl_DeleteProgram(model_check.name);
+    if (model_pose_texture) glDeleteTextures(1, &model_pose_texture);
+    if (model_order_buffer) gl_DeleteBuffers(1, &model_order_buffer);
+}

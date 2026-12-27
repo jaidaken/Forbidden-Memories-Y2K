@@ -3,6 +3,7 @@
 #endif
 #include "soft_gpu.h"
 #include "gl_mesh.h"
+#include "gpu_model.h"
 #include "texture_dump.h"
 #include <stddef.h>
 #include <stdio.h>
@@ -93,6 +94,16 @@ const uint16_t *SoftGpu_BankPixels(int bank)
 {
     return bank > 0 && bank < SOFT_GPU_BANKS ? banks[bank] : NULL;
 }
+
+/* SoftGpu_BankWritten's counts, and those the frozen copies were whole at. */
+static unsigned bank_stamps[SOFT_GPU_BANKS], frozen_stamps[SOFT_GPU_BANKS];
+
+void SoftGpu_BankWritten(int bank)
+{
+    if (bank > 0 && bank < SOFT_GPU_BANKS) bank_stamps[bank]++;
+}
+
+unsigned SoftGpu_BankStamp(int bank) { return bank > 0 && bank < SOFT_GPU_BANKS ? bank_stamps[bank] + 1 : 0; }
 
 static inline __attribute__((always_inline)) uint32_t expand(uint16_t c)
 {
@@ -209,6 +220,7 @@ typedef struct HeldArea {
     int sampled_count, sampled_all;
     uint16_t *before;              /* poison: the area's words as the queue began */
     size_t copied;                 /* entries it held when the recorder last took its copy (SoftGpu_CopyTaken) */
+    uint32_t models;               /* the first pose of a model it holds a marker of (gpu_model.h), 0 none */
     uint32_t sources;              /* the frozen copies its work reads: bit 0 the shadow's, bit b bank b's */
     uint16_t *undo;                /* UNDO_WORDS, made as the switch goes on (SoftGpu_SetDeferred); NULL: none */
     UndoEntry undone[UNDO_ENTRIES];
@@ -425,6 +437,7 @@ static void held_reset(HeldArea *a)
     a->word_count = a->count = a->state_count = 0;
     a->sampled_count = a->sampled_all = 0;
     a->sources = 0;
+    a->models = 0;
     a->undo_count = 0; /* settled or dropped: its log goes with it */
     a->undo_used = 0;
     held_recount();
@@ -559,6 +572,7 @@ static int undo_meets(const HeldArea *a, const int (*rects)[4], int n)
 static size_t polygon(const uint32_t *words, size_t count);
 static size_t lines(const uint32_t *words, size_t count);
 static size_t rectangle(const uint32_t *words, size_t count);
+static size_t model_settled(const uint32_t *words, size_t count);
 
 /* Whether held work can be missing from the recorder's copy of VRAM.
  * copy_kept first: only a recorder that named itself to SoftGpu_CopyTaken
@@ -567,6 +581,15 @@ static size_t rectangle(const uint32_t *words, size_t count);
 static int copy_on(void)
 {
     return copy_kept && recorder && scale > 1 && recorder->patch;
+}
+
+int SoftGpu_CopyKept(void) { return copy_on(); }
+
+int SoftGpu_HoldsModels(uint32_t number)
+{
+    for (int a = 0; a < HELD_AREAS; a++)
+        if (held[a].on && held[a].models && held[a].models <= number) return 1;
+    return 0;
 }
 
 /* The patches' buffer, made once (SoftGpu_CopyTaken, on the main thread)
@@ -641,7 +664,7 @@ static void settle_area(HeldArea *a, int why)
         target = vram;
         dither_shift = 0;
         wide_picture = NULL;
-        (command < 0x40 ? polygon : command < 0x60 ? lines : rectangle)(words, e->count);
+        (!command ? model_settled : command < 0x40 ? polygon : command < 0x60 ? lines : rectangle)(words, e->count);
     }
     if (patch_at == a->count) make_patch(a); /* nothing came after the take */
     replaying = 0;
@@ -705,6 +728,7 @@ static int frozen_made(int s)
     if (!frozen[s] && !(SoftGpu_InTick && SoftGpu_InTick()) &&
         (frozen[s] = calloc(frozen_words(s), sizeof(uint16_t))) != NULL) {
         verified_count = 0; /* a new copy has taken no words */
+        frozen_stamps[s] = 0;
         if (deferred_poison) frozen_poison(s);
     }
     return frozen[s] != NULL;
@@ -794,6 +818,16 @@ static void frozen_sync(int s, const int (*rects)[4], int n)
     }
     if (s)
         for (i = 0; i < n; i++) frozen_remember(s, rects[i]);
+}
+
+/* Before a model that reads bank s is held: all of the bank, looked at only when
+ * the one that writes it has since the copy was last whole. */
+static const int whole_bank[1][4] = {{0, 0, SOFT_GPU_WIDTH, SOFT_GPU_HEIGHT}};
+static void frozen_sync_model(int s)
+{
+    if (frozen_stamps[s] == SoftGpu_BankStamp(s)) return;
+    frozen_sync(s, whole_bank, 1);
+    frozen_stamps[s] = SoftGpu_BankStamp(s);
 }
 
 /* Before x,y,w,h is read: what is held there is drawn. */
@@ -1106,17 +1140,20 @@ static HeldArea *held_area(void)
 /* Called by a primitive as it comes, once what it does as it comes is done
  * and before it rasters: 1 when it is held (it is not rastered now), 0 when
  * it is to be rastered now, what it follows having been rastered first.
+ * `model`: 0, or the pose's number of a marker (gpu_model.h), which reads bank
+ * `model_bank` and nothing else.
  * `uv`: NULL, or the texture coordinates it spans (texture_rects) in the
  * state's page and palette; a textured polygon passes NULL and its
  * vertices instead (`v`, `vertices`), whose span (polygon_uv) is taken only
  * if a rule needs it; `panel`: it is the life-point panel the opponent's name goes
  * over. */
 static void polygon_uv(const Vertex *v, int vertices, int uv[4]);
-static int hold(const uint32_t *words, size_t count, const int *uv, const Vertex *v, int vertices, int panel)
+static int hold_as(const uint32_t *words, size_t count, const int *uv, const Vertex *v, int vertices, int panel,
+                   uint32_t model, int model_bank)
 {
     int x = gpu.clip_x1, y = gpu.clip_y1, w = gpu.clip_x2 - gpu.clip_x1 + 1, h = gpu.clip_y2 - gpu.clip_y1 + 1;
     int textured = uv != NULL || v != NULL, rects[2][4], n = -1, now = -1, i, slot = -1, span[4];
-    int bank = textured && texture_source != vram ? texture_bank : 0, shadow = textured && shadow_on == 1;
+    int bank = model ? model_bank : textured && texture_source != vram ? texture_bank : 0, shadow = textured && shadow_on == 1;
     int source = bank ? bank : shadow ? 0 : -1, kept[2][4], kept_n = 0; /* the frozen copy it reads (frozen_sync) */
     HeldArea *area;
     if (replaying || target != vram || (!holding() && !held_any)) return 0;
@@ -1138,7 +1175,7 @@ static int hold(const uint32_t *words, size_t count, const int *uv, const Vertex
         now = SOFT_GPU_NOW_AFTER;
     } else {
         if (textured && !uv) polygon_uv(v, vertices, span), uv = span;
-        if (bank) {
+        if (bank && !model) {
             /* A bank's texels and palette are the bank's: no VRAM word is
              * read, so none of VRAM's rules apply (its coordinates often lie
              * inside a drawing area's). What it reads is frozen instead. */
@@ -1173,7 +1210,8 @@ static int hold(const uint32_t *words, size_t count, const int *uv, const Vertex
         now = bank ? SOFT_GPU_NOW_BANK : SOFT_GPU_NOW_SHADOW; /* no memory for it, or the tick */
     if (now < 0 && count && count <= HELD_WORDS_MAX) {
         hold_clock();
-        if (source >= 0) frozen_sync(source, (const int (*)[4])kept, kept_n);
+        if (model) frozen_sync_model(source);
+        else if (source >= 0) frozen_sync(source, (const int (*)[4])kept, kept_n);
         area = held_area();
         if (area && area->word_count + count > HELD_WORDS_MAX) {
             settle_area(area, SOFT_GPU_WHY_ALL);
@@ -1197,6 +1235,7 @@ static int hold(const uint32_t *words, size_t count, const int *uv, const Vertex
             e->count = (uint32_t)count;
             e->source = (uint32_t)bank | (shadow ? HELD_SHADOW : 0);
             if (source >= 0) area->sources |= 1u << source;
+            if (model && !area->models) area->models = model;
             memcpy(area->words + area->word_count, words, count * sizeof(uint32_t));
             area->word_count += count;
             for (i = 0; i < n && !area->sampled_all; i++) add_sampled(area, rects[i]);
@@ -1232,6 +1271,11 @@ static int hold(const uint32_t *words, size_t count, const int *uv, const Vertex
     return 0;
 }
 
+static int hold(const uint32_t *words, size_t count, const int *uv, const Vertex *v, int vertices, int panel)
+{
+    return hold_as(words, count, uv, v, vertices, panel, 0, 0);
+}
+
 void SoftGpu_SetDeferred(int on, int poison)
 {
     /* While it was on, a tick (MEMORIES_CLOCK=interrupt) can hold a primitive or save a write after the
@@ -1260,6 +1304,7 @@ void SoftGpu_SetDeferred(int on, int poison)
         }
     }
     verified_count = 0; /* the copies below are freed or poisoned */
+    memset(frozen_stamps, 0, sizeof(frozen_stamps));
     for (int s = 0; s < FROZEN_SOURCES; s++) { /* nothing is held: no settle reads the frozen copies */
         if (!frozen[s]) continue;
         if (!deferred_on) {
@@ -2564,6 +2609,8 @@ void SoftGpu_SetFadeRegions(const SoftGpuFadeRegion *regions, int count)
     for (i = 0; i < fade_region_count; i++) fade_regions[i] = regions[i];
 }
 
+int SoftGpu_FadeRegions(void) { return fade_region_count; }
+
 int SoftGpu_RegionFade(int x, int y)
 {
     int i, fade = 0;
@@ -2923,12 +2970,69 @@ void SoftGpu_SetPrecise(const PgxpVertex *vertices, size_t count)
     precise_count = count;
 }
 
+static size_t execute(const uint32_t *words, size_t count);
+
+/* What the last of a marker's polygons leaves, as polygon() and the window
+ * commands round one do. */
+static void model_leaves(const uint32_t *data)
+{
+    uint32_t clut = 0, page = 0;
+    if (GpuModel_Leaves(data, &clut, &page)) gpu.window_mask_x = gpu.window_mask_y = gpu.window_x = gpu.window_y = 0;
+    gpu.clut_x = (int)(clut & 0x3f) * 16;
+    gpu.clut_y = (int)(clut >> 6 & 0x1ff);
+    set_page(page, 1);
+    fade = 0;
+}
+
+/* A held marker of a model the GPU draws (gpu_model.h), rastered now: its
+ * polygons, as the held entries they would have been. */
+static size_t model_settled(const uint32_t *words, size_t count)
+{
+    const uint32_t *list;
+    size_t at, total = GpuModel_Expand(words + 1, GPU_MODEL_ROOM_SETTLE, &list);
+    for (at = 0; at < total;) {
+        size_t used = 1;
+        if (list[at] >> 24 == 0xe2) {
+            gpu.window_mask_x = list[at] & 0x1f;
+            gpu.window_mask_y = (list[at] >> 5) & 0x1f;
+            gpu.window_x = (list[at] >> 10) & 0x1f;
+            gpu.window_y = (list[at] >> 15) & 0x1f;
+        } else {
+            used = polygon(list + at, total - at);
+        }
+        if (!used) break;
+        at += used;
+    }
+    return count;
+}
+
+/* The marker as it comes: held as one primitive where a polygon would be, else
+ * its polygons now. The recorder has it already, and draws it itself. */
+static size_t model(const uint32_t *words, size_t count)
+{
+    const size_t used = 1 + GpuModel_DataWords(words[0]);
+    const GpuModelPose *pose;
+    const uint32_t *list;
+    size_t total;
+    if (count < used) return 0;
+    if (used != 1 + GPU_MODEL_MARK_WORDS || !(pose = GpuModel_Pose(words + 1))) return used; /* gone since */
+    if (picture_only_screen() || hold_as(words, used, NULL, NULL, 0, 0, pose->number, pose->bank)) {
+        WideTarget *wt;
+        model_leaves(words + 1);
+        if ((wt = wide_target()) != NULL) wt->drawn++;
+        return used;
+    }
+    total = GpuModel_Expand(words + 1, GPU_MODEL_ROOM_NOW, &list);
+    execute(list, total);
+    return used;
+}
+
 size_t SoftGpu_Gp0(const uint32_t *words, size_t count)
 {
 #if defined(MEMORIES_TRANSLATED) && !defined(MEMORIES_INSTRUMENT_SOFTGPU)
     if (count) words = GuestRuntime_ResolveData((void *)words, count * sizeof(*words));
 #endif
-    size_t at = 0;
+    size_t at;
     int clock_held;
     batch_serial++; /* what a bank was found to hold is remembered for this batch only (frozen_sync) */
     clock_held = holding() || held_any; /* never with a mod's VRAM, the software GPU's scaled picture, a recorder
@@ -2942,12 +3046,24 @@ size_t SoftGpu_Gp0(const uint32_t *words, size_t count)
     }
     precise_count = 0;
     in_batch++;
+    at = execute(words, count);
+    in_batch--;
+    if (clock_held) release_clock();
+    return at;
+}
+
+/* The commands, one after the other. */
+static size_t execute(const uint32_t *words, size_t count)
+{
+    size_t at = 0;
     while (at < count) {
         uint32_t word = words[at], command = word >> 24;
         size_t used = 1;
         if (command == 0x00 && GlMesh_DataWords(word)) {
             /* A mesh of the port's own (gl_mesh.h): the OpenGL picture draws it; here it is skipped, data and all. */
             used = count - at >= 1 + GlMesh_DataWords(word) ? 1 + GlMesh_DataWords(word) : 0;
+        } else if (command == 0x00 && GpuModel_DataWords(word)) {
+            used = model(words + at, count - at);
         } else if (command >= 0x20 && command < 0x80) {
             size_t (*draw)(const uint32_t *, size_t) = command < 0x40 ? polygon : command < 0x60 ? lines : rectangle;
             WideTarget *wt = NULL;
@@ -3039,8 +3155,6 @@ size_t SoftGpu_Gp0(const uint32_t *words, size_t count)
         }
         at += used;
     }
-    in_batch--;
-    if (clock_held) release_clock();
     return at;
 }
 

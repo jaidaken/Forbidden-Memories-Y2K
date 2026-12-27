@@ -182,6 +182,18 @@ uint16_t *SoftGpu_Bank(int bank);
 /* The bank's pixels if it has been made, NULL otherwise (a primitive naming
  * a bank that was never made samples VRAM). */
 const uint16_t *SoftGpu_BankPixels(int bank);
+#ifndef MEMORIES_MOD
+/* A bank whose only writer is the model service (1-12, 19-30: a mod that writes
+ * in one is not seen) says when it has written it (SoftGpu_BankWritten): what draws whole models from it (gpu_model.h) then
+ * compares it with a copy only when SoftGpu_BankStamp, a count, has moved. */
+void SoftGpu_BankWritten(int bank);
+unsigned SoftGpu_BankStamp(int bank);
+/* Whether the recorder set now is the one that keeps a copy of VRAM
+ * (SoftGpu_CopyTaken) and draws the picture: gl_picture.c's. */
+int SoftGpu_CopyKept(void);
+/* Whether a model's marker (gpu_model.h) of pose `number` or later is held. */
+int SoftGpu_HoldsModels(uint32_t number);
+#endif
 /* A textured polygon that samples a bank can also fade into what is under
  * it: the upper half of its third texture-coordinate word, which the hardware
  * ignores, is SOFT_GPU_FADE | amount, amount 0 (opaque) to 255 (gone). Both
@@ -201,6 +213,9 @@ typedef struct {
     float seed;
 } SoftGpuFadeRegion;
 void SoftGpu_SetFadeRegions(const SoftGpuFadeRegion *regions, int count);
+#ifndef MEMORIES_MOD
+int SoftGpu_FadeRegions(void); /* how many there are */
+#endif
 /* The extra fade for a polygon whose middle is at (x, y) (before the drawing offset). */
 int SoftGpu_RegionFade(int x, int y);
 /* The same without the dissolving regions (the OpenGL picture does those per pixel), and the dissolving region (the furthest gone) over (x, y), or NULL. */

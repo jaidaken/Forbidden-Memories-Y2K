@@ -254,6 +254,43 @@ void Model_SetSlotRootTransform(ModelSlot *slot, int x, int y, int z, int yaw)
 }
 void Model_UpdateCoordinateUnitMatrix(GsCOORDUNIT *unit, VECTOR *size) { unit->matrix.m[0][0] = (short)size->vx; unit->matrix.m[1][1] = (short)size->vy; }
 static u32 last_tint;
+/* The GPU draws models (src/pc/render/gpu_model.c, which tests/pc/gpu_model_test.c is about): here only what the service
+ * does with it. Posed, Model_DrawSlot's polygons are kept from the packets, and one marker goes in for them. */
+static int gpu, posing, forgotten, written; /* gpu: whether it does; forgotten: places, a bit each */
+static struct { u32 at, tag; int bytes, bounds[5], bank, fade, solid, verify, linked; } posed;
+int GpuModel_Begin(int model, int bank, int fade, int solid, int verify, uint32_t arena, uint32_t size)
+{
+    EXPECT(arena == (u32)(uintptr_t)models[model].arena && size == ARENA_SIZE);
+    EXPECT(model >= 0 && model < MODEL_SERVICE_MODELS && !posing);
+    if (!gpu) return 0;
+    memset(&posed, 0, sizeof(posed));
+    posed.at = gGraphics_pPacketWorkCursor;
+    posed.bank = bank;
+    posed.fade = fade;
+    posed.solid = solid;
+    posed.verify = verify;
+    posing = 1;
+    return 2;
+}
+int GpuModel_End(void) { posing = 0; return posed.bytes; }
+int GpuModel_Bound(int which) { return posed.bounds[which]; }
+void GpuModel_Compare(void) {}
+void GpuModel_Want(void) {}
+void GpuModel_Forget(int model) { forgotten |= 1 << model; }
+void SoftGpu_BankWritten(int bank) { written |= 1 << bank; }
+void GpuModel_Link(uint32_t tags, unsigned count, uint32_t end)
+{
+    u32 *tag = (u32 *)(uintptr_t)tags + posed.tag, *at = (u32 *)(uintptr_t)(posed.at + 28);
+    (void)end;
+    EXPECT(count == 0x4000 && posed.bytes);
+    while ((*tag & LINK_MASK) != ((tags + (posed.tag - 1) * 4) & LINK_MASK)) tag = GUEST_LINK(*tag & LINK_MASK);
+    at[0] = 4u << 24 | (*tag & LINK_MASK);
+    at[1] = GPU_MODEL_MARK | GPU_MODEL_MARK_WORDS;
+    *tag = (*tag & ~LINK_MASK) | ((u32)(uintptr_t)at & LINK_MASK);
+    posed.linked++;
+}
+static int effect_packets; /* the polygons a control module draws */
+
 static int takes; /* a hook of the game's drawing that takes a piece of the packet area for itself */
 static s32 dark; /* the light a module gives the field */
 static int sprays; /* polygons of the module's own */
@@ -277,8 +314,15 @@ void Model_DrawSlot(s32 index)
             packet[word++] = 0x1234u | (corner == 0 ? (u32)getClut(0x10, 0xF9) << 16
                                        : corner == 1 ? 0x0095u << 16 : 0xBEEF0000u);
         }
-        sort_packet(packet, word - 1, gGraphics_apOrderingTables[2], (unsigned)(DEEP + (k & 1) * 8));
+        if (!posing) sort_packet(packet, word - 1, gGraphics_apOrderingTables[2], (unsigned)(DEEP + (k & 1) * 8));
         packet += word;
+    }
+    if (posing) {
+        const int bounds[5] = {x, y, x + size, y + size, DEEP};
+        memcpy(posed.bounds, bounds, sizeof(bounds));
+        posed.bytes = (int)((u32)(uintptr_t)packet - gGraphics_pPacketWorkCursor);
+        posed.tag = DEEP + 8;
+        memset((void *)(uintptr_t)gGraphics_pPacketWorkCursor, 0x24, (size_t)posed.bytes); /* nothing may read them */
     }
     gGraphics_pPacketWorkCursor = (u32)(uintptr_t)packet;
     if (takes) EXPECT(Memories_TakeModPackets(100) != NULL);
@@ -302,6 +346,18 @@ void Model_UpdateSlotControl(s32 index)
     }
     if (dark) gModel_aSlots[2].ambient_rgb_scale[0] = dark;
     gModel_aSlots[index].animation_control_state = (u8)control_answer;
+    for (int i = 0; i < effect_packets; i++) {
+        u32 *packet = (u32 *)(uintptr_t)gGraphics_pPacketWorkCursor;
+        packet[1] = 0x24808080u;
+        packet[2] = 5u | 300u << 16;
+        packet[3] = 0;
+        packet[4] = 60u | 310u << 16;
+        packet[5] = 0x0015u << 16;
+        packet[6] = 7u | 500u << 16;
+        packet[7] = 0;
+        sort_packet(packet, 7, gGraphics_apOrderingTables[2], (unsigned)(DEEP - 20 + i * 24));
+        gGraphics_pPacketWorkCursor += 32;
+    }
     if (scribble) MODULES_AT[0x100] ^= 0xFF; /* a module's own words are beside its code */
     gModel_aSlots[1].load_step = 0xFF; /* a battle that is over */
     gModel_aSlots[1].model_id = 999; /* it may do what it likes to the other slot */
@@ -1119,6 +1175,76 @@ static void anothers_modules(void)
     ModelService_FreeOwner(A);
 }
 
+/* The same drawings with the polygons made and with the GPU drawing them: whatever anyone but the renderer sees of
+ * them is the same, and what the polygons would have been is there for the marker. */
+static void by_the_gpu(void)
+{
+    ModelPose pose;
+    int kind;
+    for (kind = 0; kind < 9; kind++) {
+        ModelBounds drawn[2] = {{0}};
+        ModelSaved saved[2];
+        u32 cursor[2], *packets[2][16];
+        int entries[2][16], count[2], sorted[2], one, i;
+        const int attacks = kind >= 5;
+        for (i = 0; i < 2; i++) {
+            gpu = i;
+            forgotten = written = 0;
+            one = ModelService_Load(A, 1, 0);
+            EXPECT(forgotten == 1 && written == 1 << 1);
+            ModelService_Pose(&pose);
+            pose.x = 10 + kind;
+            pose.scale = 2048 + 512 * kind;
+            pose.leave_out = kind & 1;
+            pose.fade = kind == 2 ? 77 : 0;
+            pose.blend = kind == 3 ? MODEL_BLEND_HALF : 0;
+            pose.depth = kind == 4 ? 60 : MODEL_OWN_DEPTH;
+            disc_commands[0] = 0;
+            if (attacks) EXPECT(ModelService_Effect(A, one, 0, 0, 0));
+            effect_packets = attacks ? kind - 4 : 0;
+            new_frame();
+            Memories_ModPacketsFrame();
+            if (kind >= 7) gGraphics_pPacketWorkCursor = (u32)(uintptr_t)BUFFER_END - (kind == 7 ? 7000 : 3000); /* the area; left out */
+            if (kind == 8) pose.leave_out = 1;
+            memset(&posed, 0, sizeof(posed));
+            sorted[i] = ModelService_Draw(A, one, &pose, &drawn[i]);
+            cursor[i] = gGraphics_pPacketWorkCursor;
+            count[i] = listed(packets[i], entries[i], 16);
+            EXPECT(ModelService_Save(A, one, &saved[i]));
+            if (i && sorted[i]) {
+                const u32 *effects = (const u32 *)(uintptr_t)(posed.at + (u32)posed.bytes);
+                EXPECT(posed.linked == 1 && posed.bank == 1 && posed.fade == pose.fade && posed.solid == (kind == 3) && posed.verify == (attacks ? GPU_MODEL_WRITTEN : GPU_MODEL_AS_TAKEN));
+                EXPECT(count[1] == 1 + effect_packets && count[0] == 2 + effect_packets);
+                EXPECT(!effect_packets || effects[5] >> 16 == (0x15u | SOFT_GPU_BANK_TPAGE(1))); /* the effects' bank */
+            }
+            effect_packets = 0;
+            ModelService_EffectEnd(A);
+            if (i && kind == 5) { /* what its module may have left is looked at for as long as it is loaded, the target's too */
+                int other = ModelService_Load(A, 2, 0);
+                new_frame();
+                ModelService_Draw(A, one, &pose, NULL);
+                EXPECT(posed.verify == GPU_MODEL_WAS_WRITTEN);
+                ModelService_Draw(A, other, &pose, NULL);
+                EXPECT(posed.verify == GPU_MODEL_AS_TAKEN);
+                EXPECT(ModelService_Effect(A, one, other, 0, 0));
+                ModelService_Draw(A, other, &pose, NULL);
+                EXPECT(posed.verify == GPU_MODEL_WRITTEN);
+                ModelService_EffectEnd(A);
+                ModelService_Draw(A, other, &pose, NULL);
+                EXPECT(posed.verify == GPU_MODEL_WAS_WRITTEN);
+                other = ModelService_Load(A, 3, 0);
+                ModelService_Draw(A, other, &pose, NULL);
+                EXPECT(posed.verify == GPU_MODEL_AS_TAKEN);
+            }
+            ModelService_FreeOwner(A);
+        }
+        EXPECT(sorted[0] == sorted[1] && sorted[0] == (kind != 8) && cursor[0] == cursor[1]);
+        EXPECT(!memcmp(&drawn[0], &drawn[1], sizeof(drawn[0])) && !memcmp(&saved[0], &saved[1], sizeof(saved[0])));
+        EXPECT((drawn[0].bottom == 0) == (kind == 8) && entries[0][0] == entries[1][0]);
+    }
+    gpu = 0;
+}
+
 int main(void)
 {
     int flags = MAP_FIXED_NOREPLACE | MAP_PRIVATE | MAP_ANONYMOUS, all = PROT_READ | PROT_WRITE;
@@ -1176,6 +1302,7 @@ int main(void)
     own_modules();
     the_light();
     anothers_modules();
+    by_the_gpu();
     EXPECT(!unmatched);
     if (failures) {
         return 1;

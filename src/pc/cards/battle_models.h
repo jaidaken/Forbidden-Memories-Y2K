@@ -58,6 +58,9 @@ void BattleModels_TooManyParts(void);
 void BattleModels_Page(unsigned authored);
 int BattleModels_Image(int clut, int slot, int x, int y, int w, int h);
 void BattleModels_BeginFrame(void);
+/* Whether Model_DrawSlot is at a monster's slot (0 or 1, the model service's borrowed one too) and not at the
+ * field's: Fields_UnmirrorQuadUV is for the field's own quads. */
+int BattleModels_SortingMonster(void);
 int BattleModels_BeginSort(int index, s32 *saved);
 void BattleModels_EndSort(int begun, s32 saved);
 void BattleModels_Deep(int index, int begin);
