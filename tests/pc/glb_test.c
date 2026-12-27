@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static int failures;
 #define CHECK(what) do { if (!(what)) { printf("%d: %s\n", __LINE__, #what); failures++; } } while (0)
@@ -26,10 +27,10 @@ static const char *const base =
     "{\"buffer\":0,\"byteOffset\":128,\"byteLength\":16},{\"buffer\":0,\"byteOffset\":144,\"byteLength\":12},{\"buffer\":0,\"byteOffset\":156,\"byteLength\":%d}],"
     "\"buffers\":[{\"byteLength\":4096}]}";
 
-static uint8_t data[8192];
+static uint8_t data[1 << 16];
 static int data_size, png_size;
-static char json[1 << 21];
-static uint8_t file[(1 << 21) + 8192 + 64];
+static char json[1 << 22];
+static uint8_t file[(1 << 22) + (1 << 16) + 64];
 static char why[400];
 
 static void make_data(void)
@@ -91,7 +92,7 @@ static GlbScene *read_of(size_t size)
 static void change(const char *from, const char *to)
 {
     char *at = strstr(json, from);
-    static char rest[1 << 21];
+    static char rest[1 << 22];
     if (!at) {
         printf("the test has no %s\n", from);
         failures++;
@@ -328,6 +329,150 @@ static void broken(void)
     CHECK(!Glb_Read(file, size, NULL, 0)); /* nobody asked why */
 }
 
+/* An image of the test's in the place of the file's own: `row` gives each row's grey. */
+static void image_of(int w, int h, const uint8_t *row)
+{
+    png_image png;
+    png_alloc_size_t size = sizeof(data) - 156;
+    uint8_t *pixels = malloc((size_t)w * (size_t)h);
+    int y;
+    for (y = 0; y < h; y++) memset(pixels + (size_t)y * (size_t)w, row ? row[y] : 0, (size_t)w);
+    memset(&png, 0, sizeof(png));
+    png.version = PNG_IMAGE_VERSION;
+    png.width = (png_uint_32)w;
+    png.height = (png_uint_32)h;
+    png.format = PNG_FORMAT_GRAY;
+    CHECK(png_image_write_to_memory(&png, data + 156, &size, 0, pixels, 0, NULL));
+    free(pixels);
+    png_size = (int)size;
+    data_size = (156 + png_size + 3) & ~3;
+}
+
+/* What no other case comes to: the limits of images and vertices, places that are none, and the sums on an image and its coordinates. */
+static void at_the_edges(void)
+{
+    static const uint8_t rows[4] = {10, 30, 110, 130};
+    static const float nowhere[] = {NAN, INFINITY, -INFINITY, 2e4f};
+    char text[4096], *many;
+    GlbScene *s;
+    size_t i;
+    /* A view that begins in the binary part and ends past it. */
+    fresh();
+    snprintf(text, sizeof(text), "\"byteOffset\":%d,\"byteLength\":12", data_size - 4);
+    change("\"byteOffset\":144,\"byteLength\":12", text);
+    refused("outside the file");
+    for (i = 0; i < sizeof(nowhere) / sizeof(nowhere[0]); i++) {
+        memcpy(data + 12, &nowhere[i], 4);
+        fresh();
+        refused("metres away, or nowhere");
+    }
+    make_data();
+    if ((s = with("\"index\":0}", "\"index\":0,\"extensions\":{\"KHR_texture_transform\":{\"rotation\":1.5707963}}}")) != NULL) {
+        CHECK(close_to(s->looks[1].uv[0], 0) && close_to(s->looks[1].uv[1], -1) && close_to(s->looks[3].uv[0], 1) && close_to(s->looks[3].uv[1], 0));
+        Glb_Free(s);
+    }
+    if ((s = with("\"material\":0}]", "\"material\":0},{\"attributes\":{\"POSITION\":0},\"mode\":5}]")) != NULL) {
+        CHECK(strstr(s->left_out, "strips and fans") && !strstr(s->left_out, "lines"));
+        Glb_Free(s);
+    }
+    image_of(4096, 4, rows); /* halved: each pixel the mean of four */
+    if ((s = with(NULL, NULL)) != NULL) {
+        CHECK(s->images[0].w == 2048 && s->images[0].h == 2 && s->images[0].rgba[0] == 20 && s->images[0].rgba[2047 * 4] == 20);
+        CHECK(s->images[0].rgba[2048 * 4] == 120 && s->images[0].rgba[4095 * 4 + 3] == 255 && strstr(s->left_out, "half the size"));
+        Glb_Free(s);
+    }
+    image_of(4097, 1, NULL);
+    fresh();
+    refused("wood) is 4097 by 1 pixels");
+    image_of(1, 4097, NULL);
+    fresh();
+    refused("wood) is 1 by 4097 pixels");
+    /* Five of 2048 x 2048, each a material's: the four that fit are 64 MB. */
+    image_of(2048, 2048, NULL);
+    for (i = 4; i < 6; i++) {
+        size_t k;
+        char images[1024] = "", textures[256] = "", materials[1024] = "", primitives[1024] = "";
+        for (k = 0; k < i; k++) {
+            sprintf(images + strlen(images), "%s{\"name\":\"i%d\",\"bufferView\":5}", k ? "," : "", (int)k);
+            sprintf(textures + strlen(textures), "%s{\"source\":%d}", k ? "," : "", (int)k);
+            sprintf(materials + strlen(materials), "%s{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":%d}}}", k ? "," : "", (int)k);
+            sprintf(primitives + strlen(primitives), "%s{\"attributes\":{\"POSITION\":0},\"indices\":4,\"material\":%d}", k ? "," : "", (int)k);
+        }
+        fresh();
+        snprintf(text, sizeof(text), "\"images\":[%s],\"ignored\":[", images);
+        change("\"images\":[", text);
+        snprintf(text, sizeof(text), "\"textures\":[%s],\"ignored2\":[", textures);
+        change("\"textures\":[", text);
+        snprintf(text, sizeof(text), "\"materials\":[%s],\"ignored3\":[", materials);
+        change("\"materials\":[", text);
+        snprintf(text, sizeof(text), "\"primitives\":[%s],\"ignored4\":[", primitives);
+        change("\"primitives\":[", text);
+        if (i == 5) refused("more than 64 MB together");
+        else if ((s = read_of(pack(json))) != NULL) {
+            CHECK(sound(s) && s->image_count == 4);
+            Glb_Free(s);
+        } else {
+            printf("four images of 2048: %s\n", why);
+            failures++;
+        }
+    }
+    /* Few triangles, and more vertices than are taken: 40 in a mesh that 15,001 nodes show. */
+    make_data();
+    memset(data + data_size, 0, 480);
+    fresh();
+    snprintf(text, sizeof(text), "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":%d,\"byteLength\":480},", data_size);
+    change("\"bufferViews\":[", text);
+    change("\"accessors\":[", "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":40,\"type\":\"VEC3\"},");
+    change("{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2,\"COLOR_0\":3},\"indices\":4,\"material\":0}", "{\"attributes\":{\"POSITION\":0}}");
+    data_size += 480;
+    many = malloc(1 << 20);
+    strcpy(many, "\"nodes\":[0");
+    for (i = 1; i < 15001; i++) sprintf(strrchr(many, '\0'), ",%d", (int)i);
+    change("\"nodes\":[0", many);
+    strcpy(many, "\"nodes\":[{\"mesh\":0}");
+    for (i = 1; i < 15001; i++) strcat(many + 11 * (i - 1), ",{\"mesh\":0}");
+    strcat(many + 11 * 15000, "],\"ignored\":[");
+    {
+        char *at = strstr(json, "\"nodes\":[{");
+        *at = 0;
+        strcpy(many + strlen(many), at + 9);
+        strcat(json, many);
+    }
+    free(many);
+    refused("more than 600000 vertices");
+    make_data();
+}
+
+/* Files of a few megabytes that are within every limit but one of time: each had held the game for minutes. */
+static void in_time(void)
+{
+    char *many = malloc(1 << 22), *at;
+    clock_t began;
+    int which, i;
+    for (which = 0; which < 2; which++) {
+        const int nodes = which ? 30000 : 16000;
+        at = many;
+        at += sprintf(at, "{\"asset\":{\"version\":\"2.0\"},\"scenes\":[{\"nodes\":[0");
+        for (i = 1; i < nodes; i++) at += sprintf(at, ",%d", i);
+        at += sprintf(at, "]}],\"nodes\":[{\"mesh\":0}");
+        for (i = 1; i < nodes; i++) at += sprintf(at, ",{\"mesh\":0}");
+        if (which) { /* a mesh of lines, which are left out, shown over and over */
+            at += sprintf(at, "],\"meshes\":[{\"primitives\":[{\"mode\":1}");
+            for (i = 1; i < nodes; i++) at += sprintf(at, ",{\"mode\":1}");
+            at += sprintf(at, "]}],\"accessors\":[{");
+        } else { /* an accessor with 200,000 members before those that are asked for */
+            at += sprintf(at, "],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\"accessors\":[{");
+            for (i = 0; i < 200000; i++) at += sprintf(at, "\"k%d\":0,", i);
+        }
+        sprintf(at, "\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],\"buffers\":[{\"byteLength\":36}]}");
+        strcpy(json, many);
+        began = clock();
+        refused(which ? "more than 16384 objects" : "no known kind");
+        CHECK(clock() - began < 4 * CLOCKS_PER_SEC); /* some hundredths of one, and more with the sanitizers */
+    }
+    free(many);
+}
+
 static uint32_t state = 1;
 static uint32_t any(uint32_t below)
 {
@@ -386,6 +531,8 @@ int main(int count, char **arguments)
     make_data();
     taken();
     broken();
+    at_the_edges();
+    in_time();
     kept = shaken(rounds);
     CHECK(kept > rounds / 100 && kept < rounds); /* it tries both sides */
     printf("glb: %d failures; %ld changed files, %d still scenes\n", failures, rounds, kept);

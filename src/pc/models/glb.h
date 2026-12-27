@@ -17,7 +17,7 @@
 #define GLB_FILE_MOST (64u << 20)
 #define GLB_TRIANGLES_MOST 200000   /* the nodes applied: a mesh that ten nodes show counts ten times */
 #define GLB_VERTICES_MOST 600000
-#define GLB_PIECES_MOST 16384       /* primitives, likewise */
+#define GLB_PIECES_MOST 16384       /* primitives, likewise, those that are left out among them */
 #define GLB_MATERIALS_MOST 256
 #define GLB_IMAGES_MOST 64          /* that are used */
 #define GLB_IMAGE_SIDE 2048         /* a larger one, up to twice that, is halved */

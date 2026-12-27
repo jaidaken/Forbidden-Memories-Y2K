@@ -12,6 +12,8 @@
 #define TOKENS_MOST (1 << 20)
 #define DEEP_MOST 64
 #define LIST_MOST 65536    /* of any one kind of thing in the file */
+#define MEMBERS_MOST 256   /* of an object that are looked through: the format's have some twenty at most. Some are gone to once for each node, and
+                            * without this one with a hundred thousand held the game for minutes */
 #define PLACE_MOST 1e6f    /* a coordinate, in units */
 
 enum { OBJECT, ARRAY, STRING, NUMBER, WORD };
@@ -29,12 +31,12 @@ static const char *const list_names[LISTS] = {"accessors", "bufferViews", "meshe
 /* What is left out, a bit each. */
 enum {
     LEFT_ANIMATIONS = 1, LEFT_SKINS = 2, LEFT_MORPHS = 4, LEFT_LINES = 8, LEFT_MAPS = 16, LEFT_GLOW = 32, LEFT_LARGE = 64, LEFT_EMPTY = 128,
-    LEFT_INSTANCES = 256
+    LEFT_INSTANCES = 256, LEFT_STRIPS = 512
 };
 static const char *const left_names[] = {
     "its animations", "its skeleton (it stands as it was modelled)", "its shape keys", "its lines and points",
     "textures that are not the base colour (normal, metal, roughness, occlusion)", "light that its materials give off",
-    "half the size of images over 2048", "a mesh with no positions", "copies made on the GPU (EXT_mesh_gpu_instancing)"};
+    "half the size of images over 2048", "a mesh with no positions", "copies made on the GPU (EXT_mesh_gpu_instancing)", "its triangle strips and fans (only plain triangles are taken)"};
 
 /* A primitive where a node shows it. */
 typedef struct Piece {
@@ -55,6 +57,7 @@ typedef struct Reader {
     int *list[LISTS], list_count[LISTS];
     Piece *pieces;
     int piece_count, piece_room;
+    int visited;         /* primitives gone to so far, shown or not */
     int *image_of;       /* each image of the file's: its place in the scene, -1 not used yet */
     unsigned left;
     GlbScene *scene;
@@ -152,12 +155,12 @@ static int is(const Reader *r, int token, const char *text)
     return t->kind == STRING && (size_t)(t->to - t->from) == length && !memcmp(r->text + t->from, text, length);
 }
 
-/* A member of an object: its token, or -1 (also for `object` -1, and for what is no object). */
+/* A member of an object: its token, or -1 (also for `object` -1, for what is no object, and past MEMBERS_MOST others). */
 static int member(const Reader *r, int object, const char *name)
 {
-    int at;
+    int at, left = MEMBERS_MOST;
     if (object < 0 || r->tokens[object].kind != OBJECT) return -1;
-    for (at = object + 1; at < r->tokens[object].next; at = r->tokens[at + 1].next) {
+    for (at = object + 1; at < r->tokens[object].next && left--; at = r->tokens[at + 1].next) {
         if (is(r, at, name)) return at + 1;
     }
     return -1;
@@ -388,14 +391,15 @@ static int show(Reader *r, int mesh, Matrix m)
     if (mesh < 0 || mesh >= r->list_count[MESHES]) return no(r, "a node shows mesh %d, which it does not have", mesh);
     for (i = 0, at = primitives + 1; i < length_of(r, primitives); i++, at = r->tokens[at].next) {
         const int places = member(r, member(r, at, "attributes"), "POSITION"), indices = member(r, at, "indices");
-        const int extensions = member(r, at, "extensions");
+        const int extensions = member(r, at, "extensions"), mode = whole(r, member(r, at, "mode"), 6, 4);
         Piece *p;
         Values v;
         char name[80];
+        if (++r->visited > GLB_PIECES_MOST) return no(r, "it has more than %d objects: join some of them", GLB_PIECES_MOST);
         if (member(r, extensions, "KHR_draco_mesh_compression") >= 0)
             return no(r, "%s is compressed (KHR_draco_mesh_compression): export it without Compression", named(r, MESHES, mesh, name, sizeof(name)));
-        if (whole(r, member(r, at, "mode"), 6, 4) != 4) {
-            r->left |= LEFT_LINES;
+        if (mode != 4) {
+            r->left |= mode == 5 || mode == 6 ? LEFT_STRIPS : LEFT_LINES;
             continue;
         }
         if (places < 0) {
@@ -403,7 +407,6 @@ static int show(Reader *r, int mesh, Matrix m)
             continue;
         }
         if (member(r, at, "targets") >= 0) r->left |= LEFT_MORPHS;
-        if (r->piece_count == GLB_PIECES_MOST) return no(r, "it has more than %d objects: join some of them", GLB_PIECES_MOST);
         if (r->piece_count == r->piece_room) {
             const int room = r->piece_room ? r->piece_room * 2 : 64;
             Piece *more = realloc(r->pieces, (size_t)room * sizeof(*more));
@@ -552,6 +555,12 @@ static int image_at(Reader *r, int i)
         png_image_free(&png);
         return no(r, "%s is %u by %u pixels, and %d is the most", name, (unsigned)png.width, (unsigned)png.height, GLB_IMAGE_SIDE * 2) - 1;
     }
+    for (k = 0; k < s->image_count; k++) pixels += (size_t)s->images[k].w * (size_t)s->images[k].h;
+    for (size = 1; png.width / size > GLB_IMAGE_SIDE || png.height / size > GLB_IMAGE_SIDE; size *= 2) continue; /* what halving leaves of it */
+    if (pixels + (size_t)(png.width / size + 1) * (png.height / size + 1) > GLB_PIXELS_MOST + 2 * GLB_IMAGE_SIDE + 1) { /* before it is read */
+        png_image_free(&png);
+        return no(r, "its images are more than %u MB together", GLB_PIXELS_MOST / 262144u) - 1;
+    }
     image = &s->images[s->image_count];
     image->w = (int)png.width;
     image->h = (int)png.height;
@@ -571,8 +580,6 @@ static int image_at(Reader *r, int i)
         if ((less = realloc(image->rgba, (size_t)image->w * (size_t)image->h * 4)) != NULL) image->rgba = less;
         r->left |= LEFT_LARGE;
     }
-    for (k = 0; k < s->image_count; k++) pixels += (size_t)s->images[k].w * (size_t)s->images[k].h;
-    if (pixels > GLB_PIXELS_MOST) return no(r, "its images are more than %u MB together", GLB_PIXELS_MOST / 262144u) - 1;
     return r->image_of[i] = s->image_count - 1;
 }
 
