@@ -3778,7 +3778,7 @@ reaches the host only through `yfm`:
 
 | | |
 |---|---|
-| `yfm.version`, `yfm.api`, `yfm.id` | the Lua API's version (4, below), the game's C mod API, the mod's id |
+| `yfm.version`, `yfm.api`, `yfm.id` | the Lua API's version (5, below), the game's C mod API, the mod's id |
 | `yfm.log(fmt, ...)`, `yfm.log_enabled()` | a line in the log (`MEMORIES_LOG=mods`), as a C mod's `host->log`; the format is `string.format`'s |
 | `yfm.setting(key[, default])`, `yfm.set_setting(key, n)` | the mod's settings: what the player chose, else the `"default"` the `mod.json` declares for it (what the Mods window shows), else the script's own `default`, else 0. A C mod's `host->setting` passes over the declared one |
 | `yfm.save.read(name)`, `yfm.save.write(name, text)` | a file in the mod's own `mod-data/<id>/` folder, as `host->open_data` allows |
