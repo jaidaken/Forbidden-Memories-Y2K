@@ -578,7 +578,7 @@ local function packed(from, kind, count)
     end
     local of, first = place(from)
     local parts = {}
-    for i = 0, count - 1 do parts[i + 1] = string.pack(kind, of[first + i]) end
+    for i = 0, count - 1 do parts[i + 1] = string.pack(kind, of[i > 0 and first + i or first]) end -- `first` is a field's name for a pointer to one
     return table.concat(parts)
 end"""),
     "model_picture": (("packed",), """
@@ -673,14 +673,22 @@ local function disc_read(sector, count)
     return #text // 2048, text:sub(1, #text // 2048 * 2048)
 end"""),
     "unpack_to": (("place",), """
--- The numbers that a text of bytes holds, into an array.
+-- The numbers that a text of bytes holds, into an array, or into the one field that `to` points at. The bytes of half a number leave the rest of it.
 local function unpack_to(to, text, format, size)
     local of, first = place(to)
-    for i = 0, #text // size - 1 do of[first + i] = string.unpack(format, text, i * size + 1) end
+    for i = 0, (#text + size - 1) // size - 1 do
+        local at, bytes = i > 0 and first + i or first, text:sub(i * size + 1, i * size + size)
+        if #bytes < size then bytes = bytes .. string.pack(format, of[at]):sub(#bytes + 1) end
+        of[at] = string.unpack(format, bytes)
+    end
 end"""),
     "copy_text": ((), """
--- A text's bytes to an address in a buffer of this script's.
+-- A text's bytes to an address: in a buffer of this script's at once, in the game's own memory one by one.
 local function copy_text(address, text)
+    if #text > 0 and not pcall(yfm.game.copy, address, text:sub(1, 1)) then
+        for i = 1, #text do yfm.game.write(address, "u8", i - 1, text:byte(i)) end
+        return
+    end
     for at = 1, #text, 4096 do yfm.game.copy(address, text:sub(at, at + 4095), at - 1) end
 end"""),
     "samples": (("place",), """
@@ -3805,8 +3813,13 @@ class Converter:
             return E(f"fwrite({text.s}, {size.s}, {count.s}, {file.s})")
         size, count = E(self.kept(size, "size"), still=True), E(self.kept(count, "count"), still=True)
         self.uses_game = self.uses_game or self.form_of(args[0]) == "address"
-        many = count if size.s == str(element.w) else op("*", size, count)
-        many = many if element.w == 1 or size.s == str(element.w) else op("//", many, number(element.w))
+        if size.s.isdigit() and count.s.isdigit():
+            many = number((int(size.s) * int(count.s) + element.w - 1) // element.w)
+        elif size.s.isdigit() and int(size.s) % element.w == 0:
+            many = count if size.s == str(element.w) else op("*", count, number(int(size.s) // element.w))
+        else:
+            many = op("*", size, count)
+            many = many if element.w == 1 else op("//", op("+", many, number(element.w - 1)), number(element.w))  # fwrite() takes as many bytes of them as it is told
         return E(f'fwrite({self.need("packed")}({source.s}, "{PACKED[element.w, element.s]}", {many.s}), {size.s}, {count.s}, {file.s})')
 
     @staticmethod

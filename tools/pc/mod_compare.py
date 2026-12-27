@@ -9,8 +9,8 @@ replay that you recorded with Game > Record replay from boot..., in the places w
 most. Without one the game goes to some of its screens and presses buttons at random.
 
 Every frame's picture as the game draws it has to be the same in both, every line that the mod logs, all of the game's memory now and then,
-and, with windows (which is without --headless), what the mods draw over the picture. A state is saved and loaded again every few seconds in
-both. A third game without the mod says whether the mod did anything at all in what was played: what it never did was not compared.
+the files that the mod keeps (mod-data) and, with windows (which is without --headless), what the mods draw over the picture. A state is saved
+and loaded again every few seconds in both, and when a replay is over the two go back to states of earlier in it and on from there. A third game without the mod says whether the mod did anything at all in what was played: what it never did was not compared.
 
 The game runs with settings, saves and mods of its own in a folder that --out names (a temporary one without it); yours are not touched."""
 from __future__ import annotations
@@ -34,6 +34,7 @@ SCREENS = ["debug", "animated battle", "campaign", "duel", "library", "map", "fr
 BUTTONS = [0x4000] * 6 + [0x10, 0x20, 0x40, 0x80] * 3 + [0x8000, 0x8000, 0x2000, 0x2000, 0x1000, 0x1000, 0x400, 0x800, 0x100, 0x200, 0x1, 0x2, 0x4, 0x8, 0x4400, 0x820]
 TOUR = [("duel 1 1-40", 1800), ("library", 300), ("build_deck", 300), ("map", 300), ("free_duel", 300), ("password", 200), ("duel 4 1-40", 900)]
 SAVE_EVERY, BACK_EVERY, PICTURE_EVERY = 240, 900, 60  # in frames
+KEPT, GO_ON = range(2, 8), 180  # the places of the states that a replay goes back to when it is over, and for how many frames from each
 SIDES = {"c": "the C mod", "lua": "the script", "none": "no mod"}
 
 
@@ -53,6 +54,7 @@ class Game:
         self.side, self.id, self.out = side, mod_id, os.path.join(options.out, side)
         self.buffer, self.frame, self.vblank = b"", 0, 0
         user = os.path.join(self.out, "user")
+        self.data = os.path.join(user, "mod-data", mod_id)
         mods = os.path.join(user, "mods")
         os.makedirs(mods)
         for place, data in progress.items():
@@ -143,6 +145,28 @@ class Game:
         """The lines that the mod logged."""
         found = (re.match(rf"\[[^\]]* mods\] {re.escape(self.id)}: (.*)", line) for line in self.log())
         return [one[1] for one in found if one and not re.fullmatch(r"loaded \S+\.\w+", one[1])]
+
+    def files(self):
+        """{name: bytes} of what the mod has in its own folder of files."""
+        found = {}
+        for folder, _, names in os.walk(self.data):
+            for name in names:
+                path = os.path.join(folder, name)
+                with open(path, "rb") as handle:
+                    found[os.path.relpath(path, self.data).replace(os.sep, "/")] = handle.read()
+        return found
+
+    def quit(self):
+        """The game ends by itself, so that the mod's end is done and its files are closed."""
+        try:
+            self.send("quit")
+            self.answers()
+        except Ended:
+            pass
+        try:
+            self.process.wait(30)
+        except subprocess.TimeoutExpired:
+            pass
 
     def pictures(self):
         """{frame: file} of the window's pictures."""
@@ -287,6 +311,14 @@ class Comparison:
         self.steady = 0
         self.clock = 0  # the VBlank as a replay counts: a load moves the game's own count on by more than went by
         self.jumping = None
+        self.states, self.keep_every, self.keep_next = [], 1, 0  # (its place, the replay's clock), the oldest first; one of so many checks
+        self.where_at, self.loaded_at = {}, []  # the screen of each picture of the windows; the frames at which states were loaded
+        self.unlike, self.line_ends = {}, set()  # files that may only be open yet: the frame when they were first seen so; those with other ends of lines
+
+    def after_load(self, frame):
+        """What to say beside a difference: a load before it is often what it comes from."""
+        last = max((one for one in self.loaded_at if one <= frame), default=None)
+        return "" if last is None else f"\n  the last state was loaded at frame {last}"
 
     def differ(self, what):
         pictures = [os.path.join(self.out, f"{game.side}.png") for game in (self.c, self.lua)]
@@ -297,7 +329,7 @@ class Comparison:
             what += f"\n  what the two showed then: {pictures[0]}\n                            {pictures[1]}"
         except Ended:
             pass
-        raise Differs(f"at frame {self.c.frame}, in {self.where}: {what}")
+        raise Differs(f"at frame {self.c.frame}, in {self.where}: {what}{self.after_load(self.c.frame)}")
 
     def look(self):
         """After every step."""
@@ -307,6 +339,7 @@ class Comparison:
         mode = re.search(r" mode (\d+)", replies[0][1])
         self.where = "the " + (SCREENS[int(mode[1]) & 31] if mode and int(mode[1]) & 31 < len(SCREENS) else "") if mode and self.frames > 600 else "the start"
         self.seen[self.where] = self.seen.get(self.where, 0) + 1
+        self.where_at[self.c.frame // PICTURE_EVERY] = self.where
         self.frames += 1
         if len(hashes) > 2 and hashes[2] != hashes[0]:
             self.with_effect += 1
@@ -315,7 +348,7 @@ class Comparison:
         if self.c.vblank != self.lua.vblank:
             self.differ(f"the C mod's game is at VBlank {self.c.vblank} and the script's at {self.lua.vblank}")
 
-    def check(self):
+    def check(self, load=True):
         """Now and then: the log, the script, the game's memory; and a state saved and loaded."""
         trouble = self.lua.trouble()
         if trouble:
@@ -330,6 +363,7 @@ class Comparison:
             self.differ("the script was never started")
         self.compare_logs()
         self.compare_windows()
+        self.compare_files()
         paths = [os.path.join(self.out, f"{game.side}.state") for game in self.games]
         for game, path in zip(self.games, paths):
             game.send(f"save {path}")
@@ -337,18 +371,61 @@ class Comparison:
             places = other_places(memory_of(paths[0]), memory_of(paths[1]))
             if places:
                 self.differ(f"the game's memory is another, first at 0x{0x80000000 + places[0]:08X} ({len(places)} places); the picture is still the same")
-            before = self.c.frame
-            for game, path in zip(self.games, paths):
-                game.send(f"load {path}")
-            said = [game.answers()[0] for game in self.games]
-            self.clock += self.c.frame - before
-            if not all(line.startswith("ok") for line in said):
-                self.differ(f"the state is not loaded: {said}")
-            self.loads += 1
-            self.look()
+            if load:
+                self.load_again(paths)
         for path in paths:
             if os.path.exists(path):
                 os.remove(path)
+
+    def load_again(self, paths):
+        before = self.c.frame
+        for game, path in zip(self.games, paths):
+            game.send(f"load {path}")
+        said = [game.answers()[0] for game in self.games]
+        self.clock += self.c.frame - before
+        if not all(line.startswith("ok") for line in said):
+            self.differ(f"the state is not loaded: {said}")
+        self.loaded()
+        self.look()
+
+    def loaded(self):
+        self.loads += 1
+        self.loaded_at.append(self.c.frame)
+
+    def compare_files(self, over=False):
+        """What the two keep in their files. A C mod's file may be open and half written, and a script writes at the close: a file that only goes on further
+        in one of them is a difference when the games are over."""
+        a, b = self.c.files(), self.lua.files()
+        for name in sorted({*a, *b}):
+            x, y = a.get(name), b.get(name)
+            if x == y:
+                self.unlike.pop(name, None)
+                continue
+            if x is not None and y is not None and x.replace(b"\r\n", b"\n") == y.replace(b"\r\n", b"\n"):
+                self.line_ends.add(name)
+                continue
+            first = self.unlike.setdefault(name, self.c.frame)
+            shorter = min(len(x or b""), len(y or b""))
+            at = next((i for i in range(shorter) if x[i] != y[i]), shorter)
+            if at == shorter and not over:
+                continue
+            if x is None or y is None:
+                what = f"only {SIDES['lua' if x is None else 'c']} wrote the file {name}"
+            else:
+                what = f"the mod's file {name} is another, first at byte {at}: " + " and ".join(
+                    f"{SIDES[side]} has {f'0x{one[at]:02X}' if at < len(one) else 'no more'}" for side, one in (("c", x), ("lua", y)))
+            self.differ(what + (f" (first seen at frame {first})" if first != self.c.frame else ""))
+
+    def finish(self):
+        """The games end, and what the mods do then is compared as well."""
+        self.check(load=False)
+        for game in self.games:
+            game.quit()
+        trouble = self.lua.trouble()
+        if trouble:
+            self.differ(f"the script fails as the game ends: {trouble}")
+        self.compare_logs()
+        self.compare_files(over=True)
 
     def compare_logs(self):
         a, b = self.c.told(), self.lua.told()
@@ -371,7 +448,8 @@ class Comparison:
                 with open(path, "rb") as handle:
                     said.append(handle.read())
             if said[0] != said[1]:
-                raise Differs(f"at frame {frame}, about {self.where}: what is drawn over the picture is another\n  {files[0]}\n  {files[1]}")
+                raise Differs(f"at frame {frame}, in {self.where_at.get(frame // PICTURE_EVERY, self.where)}: what is drawn over the picture is another\n"
+                              f"  {files[0]}\n  {files[1]}{self.after_load(frame)}")
             self.pictures += 1
             self.pictures_with_effect += said[0] != said[-1]
             for path in files:
@@ -387,8 +465,42 @@ class Comparison:
         if check and self.steady > 4 and self.frames >= self.next_save:
             self.next_save = self.frames + SAVE_EVERY
             self.check()
+            return True
+        return False
+
+    def keep(self):
+        """A state to go back to when the replay is over. With all places taken every other one goes, and from then on they are twice as far apart."""
+        self.keep_next -= 1
+        if self.keep_next > 0:
+            return
+        if len(self.states) == len(KEPT):
+            self.states = self.states[::2]
+            self.keep_every *= 2
+        self.keep_next = self.keep_every
+        place = next(one for one in KEPT if one not in [taken for taken, _ in self.states])
+        if all(said[0].startswith("ok") for said in everybody(self.games, f"savemem {place}")):
+            self.states.append((place, self.clock))
+
+    def go_back(self, pads, commands):
+        """From each state kept, the latest first, on for some seconds with the buttons of then. A load at the moment of its save, as check() makes them, brings
+        what is there already; here a script's old tables have other numbers in them than the new ones."""
+        for place, clock in reversed(self.states):
+            before = self.c.frame
+            said = [one[0] for one in everybody(self.games, f"loadmem {place}")]
+            if not all(line.startswith("ok") for line in said):
+                self.differ(f"a state from earlier in the replay is not loaded: {said}")
+            self.loaded()
+            self.clock = clock + self.c.frame - before
+            self.look()
+            end = min([clock + GO_ON, *(one - 1 for one, _ in commands if one > clock)])
+            while self.clock < end:
+                held = [one for one in pads if one <= self.clock + 1]
+                self.step(*(pads[max(held)] if held else ("0000", "0000")), check=False)
+            self.next_save = self.frames + SAVE_EVERY
+            self.check()
 
     def replay(self, pads, commands, shown, end):
+        every, commands = list(commands), list(commands)
         now, times = ("0000", "0000"), sorted(pads)
         while self.clock < end:
             while times and times[0] <= self.clock + 1:
@@ -399,9 +511,11 @@ class Comparison:
                 everybody(self.games, command)
             if self.jumping and self.jumps() != self.jumping:
                 self.jumping = None
-            self.step(*now, check=not self.jumping)  # a load would end a jump that is under way
+            if self.step(*now, check=not self.jumping):  # a load would end a jump that is under way
+                self.keep()
             if self.parted is None and self.picture != shown.get(self.clock, self.picture):
                 self.parted = self.frames
+        self.go_back(pads, every)
 
     def jumps(self):
         """How often each game went to another screen because it was told to."""
@@ -446,7 +560,8 @@ class Comparison:
                     if self.frames >= self.next_back:
                         self.next_back = self.frames + BACK_EVERY // 2
                         said = everybody(self.games, "loadmem 1" if self.saved_back else "savemem 1")
-                        self.loads += self.saved_back and said[0][0].startswith("ok")
+                        if self.saved_back and said[0][0].startswith("ok"):
+                            self.loaded()
                         self.saved_back = not self.saved_back
 
 
@@ -490,15 +605,19 @@ def main():
     for side in SIDES:
         shutil.rmtree(os.path.join(options.out, side), ignore_errors=True)
     games, code, comparison = [], 0, None
+    script_id = lua_manifest.get("id") or mod_id  # it may have another: its settings and files go by that
+    script_settings = {re.sub(rf"^mod\.{re.escape(mod_id)}\.", lambda _: f"mod.{script_id}.", key): value for key, value in settings.items()}
+    script_progress = {f"mod-data/{script_id}/" + place.split("/", 2)[2] if place.startswith(f"mod-data/{mod_id}/") else place: data for place, data in progress.items()}
     try:
-        for side, mod in (("c", options.c_mod), ("lua", options.script_mod), ("none", None)):
-            games.append(Game(options, side, mod, mod_id, settings, progress))
+        for side, mod, own, has, files in (("c", options.c_mod, mod_id, settings, progress), ("lua", options.script_mod, script_id, script_settings, script_progress),
+                                           ("none", None, mod_id, settings, progress)):
+            games.append(Game(options, side, mod, own, has, files))
         comparison = Comparison(games, options.out)
         if options.replay:
             comparison.replay(pads, commands, shown, end)
         else:
             comparison.tour(options.seed, options.turns)
-        comparison.check()
+        comparison.finish()
         message = ""
     except (Differs, Ended) as found:
         message, code = str(found), 1
@@ -509,14 +628,19 @@ def main():
     if code:
         print(f"NOT the same: {message}\n{played}\nthe runs, with their logs: {options.out}")
         return 1
-    print(f"the same in {played}; {comparison.pictures} pictures of the windows, {len(games[0].told())} lines of the mod's log.")
+    print(f"the same in {played}; {comparison.pictures} pictures of the windows, {len(games[0].told())} lines of the mod's log, "
+          f"{len(games[0].files())} files of the mod's.")
+    if comparison.loaded_at:
+        print(f"The last state was loaded at frame {comparison.loaded_at[-1]:,}, {comparison.c.frame - comparison.loaded_at[-1]:,} frames before the end.")
+    if comparison.line_ends:
+        print(f"Only the ends of lines are others in {', '.join(sorted(comparison.line_ends))}: a C mod on Windows that opens a file for text writes two characters there, a script one.")
     if comparison.with_effect or comparison.pictures_with_effect:
         print(f"The mod showed in {comparison.with_effect:,} of the frames and {comparison.pictures_with_effect} of the pictures. What it does elsewhere was not compared.")
     else:
         print("But the mod showed in none of them: without it the game was the same. This says nothing of the script yet. Record a replay where the mod does something.")
     if comparison.parted is not None:
-        print(f"From frame {comparison.parted:,} on the game with the C mod did not go as it was recorded (another version of the game, or other mods then): see that the mod still "
-              "did what you wanted compared.")
+        print(f"From frame {comparison.parted:,} on the game with the C mod did not go as it was recorded (another version of the game, other mods then, or a replay that a "
+              "program made): see that the mod still did what you wanted compared.")
     if options.headless:
         print("Without windows, so what the mod draws over the picture was not compared.")
     if not kept:

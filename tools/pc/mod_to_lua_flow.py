@@ -518,6 +518,23 @@ class Pointers:
                 self.because.append((value[0].space, node, "a pointer made one to another type"))
         return value if is_pointer(node.type) else None
 
+    def streamed(self, node, value, total, what):
+        """What so many bytes of a file go through: one number, several, or, where they go on from a field into the ones behind it, C's own layout."""
+        each = under(node).size() if under(node).k in ("int", "float") else 0
+        if total is not None and total <= each:
+            return
+        value[1].add("indexed", "far" if total is None or not each else ("reach", (total - 1) // each))
+        inside = bare(node)
+        place = inside.inner[0] if is_address(node) or is_cast(inside) and inside.d["castKind"] == "ArrayToPointerDecay" else None
+        if place is not None and is_address(node) and bare(place).kind == "ArraySubscriptExpr":
+            place = bare(bare(place).inner[0])
+            place = place.inner[0] if is_cast(place) and place.d["castKind"] == "ArrayToPointerDecay" else None
+        if place is None or not in_structure(place):
+            return
+        if total is None if bare(place).type.k != "array" else total is not None and total > bare(place).type.size():
+            value[0].space.add("bytes")
+            self.because.append((value[0].space, node, f"{what} of more than one field of a structure"))
+
     def reach_game(self, value):
         if value:
             value[0].space.add("game")
@@ -535,6 +552,8 @@ class Pointers:
                 value = self.value(one)
                 if what in ("draw_image", "free_image") and index == 0 and value:
                     value[0].space.add("picture")
+                if what == "disc_read" and index == 2 and value:
+                    self.streamed(one, value, None, what)
             if what == "register_state":
                 symbol = named_place(args[0])
                 if symbol:
@@ -573,6 +592,9 @@ class Pointers:
                 if values[index] and is_pointer(bare(one).type) and not (what != "qsort" and one_thing(args[2], under(one))):
                     size, each = fold(args[2]), under(one).size()
                     values[index][1].add("indexed", "far" if size is None or not each or what == "qsort" else ("reach", (size - 1) // each))  # several, from there on
+            if what in ("fread", "fwrite") and values[0]:
+                size, count = fold(args[1]), fold(args[2])
+                self.streamed(args[0], values[0], size * count if size is not None and count is not None else None, what)
             if what == "qsort" and values[0] and values[3]:  # the function gets pointers to the array's elements
                 compare = values[3][0].cell.find().function
                 for param in compare[0] if compare else ():
@@ -591,7 +613,9 @@ class Pointers:
                 for one in args:
                     if bare(one).kind == "UnaryOperator" and bare(one).d["opcode"] == "&":
                         self.place(bare(one).inner[0])
-                    self.value(one)
+                    value = self.value(one)
+                    if what == "ModelService_ReadRecord" and one is args[-1] and value:
+                        self.streamed(one, value, None, what)
                 return None
             for one in args:
                 value = self.value(one)

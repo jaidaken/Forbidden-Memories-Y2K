@@ -232,6 +232,8 @@ TRAP_FAULTS = {
     "a phase is asked for, and what stands before it forgotten": (lambda: method(Converter, "phases", lambda real: lambda self, function: without_effects(self, real, function)),
                                                                  "mods/phase_effect"),
     "damage below 0": (lambda: mock.patch.object(Converter, "held", lambda self, node, function, all_of_it, event, name, letter: f"event.{letter}"), "mods/damage_odd"),
+    "a field of a file is looked for by its name and a number": (lambda: helper("packed", "i > 0 and first + i or first", "first + i"), "fields_of_a_save"),
+    "a file stops at the end of a field": (lambda: mock.patch.object(Pointers, "streamed", lambda self, node, value, total, what: None), "on_into_the_next_field"),
     "a limit stays when its structure changes": (lambda: mock.patch.object(mod_to_lua, "holds", lambda type_, record: False), "limit_whole_struct"),
 }
 
@@ -760,7 +762,7 @@ def comparison(work):
             archive.writestr("replay.json", '{"format": 1, "start": {"kind": "%s"}, "recording": "recording.txt", "header": {"settings": {}}}' % start)
             archive.writestr("recording.txt", "yfm-recording 1\nstart boot\nI 1 0000 0000 0000 0000 0\nI 650 4000 4000 0000 0000 0\nI 660 0000 0000 0000 0000 0\nE 900 900\n")
     replay("boot.yfmreplay", "boot"), replay("state.yfmreplay", "state")
-    cases = [("the same", "shows log", "shows log", ("--replay", "boot.yfmreplay"), 0, "the same in ", "The mod showed in 10 of"),
+    cases = [("the same", "shows log", "shows log", ("--replay", "boot.yfmreplay"), 0, "the same in ", "The mod showed in 20 of"),
              ("no effect", "", "", ("--replay", "boot.yfmreplay"), 0, "the mod showed in none"),
              ("another from 700 on", "shows", "shows late", ("--replay", "boot.yfmreplay"), 1, "at frame 700", "the picture is another"),
              ("no line in the log", "shows log", "shows", ("--replay", "boot.yfmreplay"), 1, "logged 1 lines more", "here"),
@@ -768,6 +770,13 @@ def comparison(work):
              ("a script that ends", "shows", "shows ends", ("--replay", "boot.yfmreplay"), 1, "does not run any more", "main.lua:3: no"),
              ("a load that is forgotten", "shows", "shows loses", ("--replay", "boot.yfmreplay"), 1, "the picture is another"),
              ("a library for another game", "shows unbuilt", "shows", ("--replay", "boot.yfmreplay"), 1, "Is it built for this one?"),
+             ("the same files", "shows saves", "shows saves", ("--replay", "boot.yfmreplay"), 0, "1 files of the mod's", "The last state was loaded at frame"),
+             ("a file that is open until the end", "shows saves open", "shows saves", ("--replay", "boot.yfmreplay"), 0, "the same in "),
+             ("a file with another byte", "shows saves", "shows saves byte", ("--replay", "boot.yfmreplay"), 1, "scores.sav is another, first at byte 3", "0x64", "0x58"),
+             ("a file of the C mod's alone", "shows saves", "shows", ("--replay", "boot.yfmreplay"), 1, "only the C mod wrote the file scores.sav"),
+             ("a file of the script's alone", "shows", "shows saves", ("--replay", "boot.yfmreplay"), 1, "only the script wrote the file scores.sav"),
+             ("a state that is gone back to", "counts", "counts", ("--replay", "boot.yfmreplay"), 0, "the same in "),
+             ("what a load does not bring back", "counts", "counts stale", ("--replay", "boot.yfmreplay"), 1, "the picture is another", "the last state was loaded at frame"),
              ("a replay from a state", "shows", "shows", ("--replay", "state.yfmreplay"), 1, "from boot"),
              ("at random", "shows", "shows", (), 0, "in the duel", "The mod showed in")]
 
@@ -779,7 +788,7 @@ def comparison(work):
             with open(os.path.join(folder, side, "does"), "w", encoding="utf-8") as handle:
                 handle.write(does)
             with open(os.path.join(folder, side, "mod.json"), "w", encoding="utf-8") as handle:
-                handle.write('{"id": "m", "%s": "x"}' % key)
+                handle.write('{"id": "%s", "%s": "x"}' % ("m" if key == "library" else "m-lua", key))  # two ids: its files go by the name in their folder
         done = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "pc", "mod_compare.py"), os.path.join(folder, "c"), os.path.join(folder, "lua"), "--game", game, "--disc", game,
                                "--headless", "--out", os.path.join(folder, "out"), *more], capture_output=True, text=True, cwd=work, timeout=120)
         said = done.stdout + done.stderr

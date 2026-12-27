@@ -4358,12 +4358,20 @@ python3 sdk/tools/mod_compare.py my-mod my-mod-lua --replay my.yfmreplay
 ```
 
 It opens three games with a folder of their own, your settings and saves untouched: with the C mod, with the script, and with neither. All get the
-replay's buttons, frame by frame. What has to be the same in the first two is the picture of every frame, what the mod draws over it (looked at once in 60
-frames), each line that the mod logs and, every 240 frames, all of the game's memory but for the buffers it draws from. Then a state is saved and loaded at once: a script has
-other tables after a load, and what still points at the old ones shows there. The first frame that differs is named, with the screen it was in and the
-two pictures. The third game says in how many frames the mod showed at all: where it did nothing, nothing was compared. Without `--replay` the games go through a
-duel and some screens with buttons at random, which is quick and reaches less. `--setting key=value` sets one of the mod's options in both, and
+replay's buttons, frame by frame. What has to be the same in the first two:
+
+- the picture of every frame, and what the mod draws over it (looked at once in 60 frames);
+- each line that the mod logs;
+- the mod's own files, by their names in `mod-data/<id>/` (the two mods may have different ids), every 240 frames and when the games have ended;
+- all of the game's memory but for the buffers it draws from, every 240 frames.
+
+A script has other tables after a load, and something may still point at the old ones. So a state is saved and loaded at once every 240 frames, and when the replay is over
+both go back to states of up to six moments earlier in it, and on from each for three seconds with the buttons of then. The first frame that
+differs is named, with the screen it was in, the two pictures and the frame at which a state was last loaded; of a file, its name and first differing byte. The third game says in how many
+frames the mod showed at all: where it did nothing, nothing was compared. Without `--replay` the games go through a duel and some screens with buttons at random, and now and then back
+to a state of some seconds ago: that is quick, and reaches less. `--setting key=value` sets one of the mod's options in both, and
 `--headless` does without the windows, and without what is drawn in them. A replay that begins at a save state is refused, as that state is the C mod's own.
+A file that the C mod keeps open is looked at when the games are over, since a script writes a file as it closes it.
 Work that you spread over frames in the script (below) is ready some frames later than C's, so there the two pictures part at that place: log what was decided, and
 hold those lines against each other by hand.
 
@@ -4403,6 +4411,7 @@ What no translation can give, so look at it yourself:
   something else in the state is to a copy after a load; the report names the field. Keep a number instead.
 - A text that changes and goes to a function of the game's, or is read as bytes, is copied into one of eight buffers for that line of the C, used in turn.
 - `srand` is left out: `yfm.random` goes by the game's own seed, which replays need. An event's number outside of what a script may give (damage below 0) is held to it.
+- `fread` and `fwrite` take whole numbers: arrays and single fields, also on into the fields behind. A whole structure at once is a place to do: `string.pack`, or field by field in C.
 - Not converted: `goto` into another block, `bsearch`, unions in Lua, arrays whose size is worked out as they are made, a call of an address that the game keeps, the link between two
   devices, a clock, model modules in C.
 - A signed number past its 32 bits is undefined in C. The script wraps it as the processors do. `long` and `size_t` have 64 bits, as in the 64-bit
