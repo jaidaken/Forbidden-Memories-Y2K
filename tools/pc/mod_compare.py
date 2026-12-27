@@ -497,7 +497,7 @@ class Comparison:
                 held = [one for one in pads if one <= self.clock + 1]
                 self.step(*(pads[max(held)] if held else ("0000", "0000")), check=False)
             self.next_save = self.frames + SAVE_EVERY
-            self.check()
+            self.check(load=False)
 
     def replay(self, pads, commands, shown, end):
         every, commands = list(commands), list(commands)

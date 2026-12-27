@@ -536,6 +536,13 @@ class Program:
             [f"{t} = total((const s16[]){{-100, 200, {r.randrange(-3000, 3000)}}}, 3);"],
             [f"{self.counter} += (const char *const[]){{\"one\", \"two\", \"three\"}}[{self.index(3)}][{self.index(3)}];"],
             ["{", f"    char {w}[40];", f"    snprintf({w}, sizeof {w}, \"%d\\xE9%d\", {e()}, {e()});", f"    strncat({w}, \"abcdef\", {self.index(8)});", f"    {t} = (s32)hash({w});", "}"],
+            ["{", f"    FILE *{w} = hh->open_data(hh, \"r.bin\", \"wb\");", f"    same_here.x = (u8){e()}, saved.n ^= {e()};",
+             f"    if ({w}) {{", f"        {self.counter} += (s32)fwrite(&saved.spots[{self.index(3)}].x, 2, 1, {w}) + (s32)fwrite(&same_here.x, 1, 1, {w});",
+             f"        fwrite(saved_n, sizeof saved.n, 1, {w}), fwrite(&stage.level.step, 1, {r.randrange(1, 3)}, {w}), fwrite(saved.row, 2, 1 + ({self.index(4)}), {w});",
+             f"        fclose({w});", "    }", f"    {w} = hh->open_data(hh, \"r.bin\", \"rb\");", f"    if ({w}) {{",
+             f"        {self.counter} += (s32)fread(&saved_spot->x, 2, 1, {w}), fseek({w}, {r.randrange(0, 4)}, SEEK_SET);",
+             f"        {self.counter} += (s32)fread(&same_here.y, 1, {r.randrange(1, 5)}, {w}) + (s32)fread(&saved.small, 1, 1, {w}) + (s32)fread(saved_row, 2, 2, {w});",
+             f"        fclose({w});", "    }", f"    {t} = same_here.y / 3 + saved_spot->x / 5;", "}"],
             [f"{t} = (toupper('a' + ({e()} & 31)) - 'q') / 5 + (tolower({e()} & 127) - 'Q') / 3;"], [f"{t} = abs({e()}) / 3 + __builtin_popcount((u32){e()});"],
             ["{", f"    char {w}[8] = {{(char){e()}, 'k', (char){e()}}}, *{i} = strchr({w}, {e()});", f"    {t} = {i} ? (s32)({i} - {w}) : -1;", "}"])
 

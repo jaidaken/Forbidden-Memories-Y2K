@@ -676,10 +676,11 @@ end"""),
 -- The numbers that a text of bytes holds, into an array, or into the one field that `to` points at. The bytes of half a number leave the rest of it.
 local function unpack_to(to, text, format, size)
     local of, first = place(to)
-    for i = 0, (#text + size - 1) // size - 1 do
-        local at, bytes = i > 0 and first + i or first, text:sub(i * size + 1, i * size + size)
-        if #bytes < size then bytes = bytes .. string.pack(format, of[at]):sub(#bytes + 1) end
-        of[at] = string.unpack(format, bytes)
+    local whole, half = #text // size, #text % size
+    for i = 0, whole - 1 do of[i > 0 and first + i or first] = string.unpack(format, text, i * size + 1) end
+    if half > 0 then
+        local at = whole > 0 and first + whole or first
+        of[at] = string.unpack(format, text:sub(-half) .. string.pack(format, of[at]):sub(half + 1))
     end
 end"""),
     "copy_text": ((), """
