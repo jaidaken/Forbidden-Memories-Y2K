@@ -3,16 +3,17 @@
 a replay", D5): CTest's. Skipped (77) without the game (YFM_EXECUTABLE, else tmp/pc/game32/memories-pc[.exe]), its mods
 or the disc (MEMORIES_DISC).
 
-Two stretches of a duel are played on the virtual clock and VRAM is hashed at every VBlank: a monster put down, and a
-fight on the field from before it starts to after it ends. Then each is played again up to a point, saved there, and the
-state loaded: every VBlank from there must hash as it did. Before, each model read again after a load took a VBlank, and
-nothing after it matched.
+Three stretches of a duel are played on the virtual clock and VRAM is hashed at every VBlank: monsters at rest, one put
+down, and a fight on the field from before it starts to after it ends. Then each is played again up to a point, saved
+there, and the state loaded: every VBlank from there must hash as it did. Before, each model read again after a load took
+a VBlank, and nothing after it matched; and the monsters began their rest again.
 
-Not asked of a load that lands inside the fight: the mod drops a fight on a load.
+Not asked of a load that lands inside the fight: the mod drops a fight on a load, and it begins again. There the camera
+has to go in from where the duel has it, as near as it did, and come back to it.
 
 With --script it is 3D Monsters as a script (examples/mods/lua-3d-monsters) and one more stretch, an attack with the
 monsters standing on its cards, from in the middle of which it has to go on, too. Beside it runs a script that loads a
-model again in its reset(), which takes no time of the game either."""
+model again in its reset(), which takes no time of the game either, and draws another twice a frame."""
 
 from __future__ import annotations
 
@@ -31,9 +32,15 @@ BUILD = ROOT / "tmp/pc/game32"
 EXECUTABLE = Path(os.environ.get("YFM_EXECUTABLE") or BUILD / ("memories-pc.exe" if sys.platform == "win32" else "memories-pc"))
 SETTINGS = {"mod.3d-monsters": 1, "mod.3d-monsters.attack": 2, "mod.3d-monsters.effects": 1,
             "mod.3d-monsters.summon": 1, "mod.hand-camera": 1}
-# A script beside: what it loads in reset() is no VBlank, and the angles that no positive number has are no crash.
+# A script beside: what it loads in reset() is no VBlank, and the angles that no positive number has are no crash. A model that
+# it draws twice a frame goes on from where the second drawing left its parts.
 PROBE = """yfm.state = {}
-function frame() if yfm.model.field() and not yfm.state.model then yfm.state.model = yfm.model.load(9) end end
+function frame()
+    if not yfm.model.field() then return end
+    yfm.state.model = yfm.state.model or yfm.model.load(9)
+    yfm.state.twice = yfm.state.twice or yfm.model.load(35)
+    for x = -190, 190, 380 do yfm.model.draw(yfm.state.twice, {stand = true, x = x, y = 0, z = 0, scale = 1000}) end
+end
 function reset()
     if not yfm.state.model then return end
     yfm.model.free(yfm.state.model)
@@ -74,14 +81,42 @@ def stretch(game: yfm_control.Game, name: str, state: Path, press, length: int, 
         print(f"mod_jumps_test: {name}: loaded at {point}, {len(both)} VBlanks as played", flush=True)
 
 
+def in_the_fight(game: yfm_control.Game, state: Path, point: int, length: int) -> None:
+    """The fight of `state` loaded in its middle, where the camera is the fight's."""
+    def distances(count: int) -> list[int]:
+        out = []
+        for _ in range(count):
+            game.step(1)
+            out.append(int.from_bytes(game.peek("gViewState_Current", 2), "little", signed=True))
+        return out
+
+    def view() -> bytes:
+        return game.peek("gViewState_Current", 4) + game.peek("gViewState_Current", 12, 0x1C)
+    game.load(state)
+    game.press("cross", hold=4, after=4)
+    distances(point)
+    middle = state.with_name("in-the-fight.state")
+    game.save(middle)
+    moved, played = view(), distances(length)
+    home = view()
+    assert moved != home, f"at {point} the camera is not in the fight"
+    game.load(middle)
+    after = distances(length + point)
+    assert min(after) == min(played), f"loaded in a fight: the camera went in to {min(after)}, as played to {min(played)}"
+    assert view() == home, "loaded in a fight: the camera did not come back to where the duel had it"
+    print(f"mod_jumps_test: loaded in the middle of a fight: in to {min(after)} and back, as played", flush=True)
+
+
 def set_up(game: yfm_control.Game, work: Path) -> None:
-    """The two states in `work`: a card about to be put down, and an attack about to be made."""
+    """The three states in `work`: monsters standing, a card about to be put down, and an attack about to be made."""
     game.goto("duel", opponent=1, deck=DECK)
     game.duel_ready()
     for _ in range(2):
         game.play_card(0, face_up=True)
         game.end_turn()
     game.wait_turn(("hand",))
+    game.step(30)
+    game.save(work / "rest.state")
     game._hand_to(0)
     game.press("cross", hold=4, after=30)
     game.press("right", hold=4, after=12)
@@ -123,12 +158,15 @@ def main() -> int:
                               env={"SDL_AUDIODRIVER": "dummy", "MEMORIES_TRACE": "mods"}) as game:
             set_up(game, work)
 
+            stretch(game, "monsters at rest", work / "rest.state", lambda: None, 120, (31, 74))
+
             def put_down() -> None:
                 for _ in range(2):
                     game.press("cross", hold=4, after=60)
             stretch(game, "a monster put down", work / "summon.state", put_down, 200, (20, 60, 100, 140))
             stretch(game, "a fight on the field", work / "fight.state", lambda: game.press("cross", hold=4, after=4), 400,
                     (20, 340))
+            in_the_fight(game, work / "fight.state", 150, 700)
             log = game.log_path.read_text(errors="replace")
             assert "blow lands" in log, "no fight was played: nothing was tested"
             if script:

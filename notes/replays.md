@@ -1013,11 +1013,13 @@ channel answers only what reads the game there.
 **What a jump does not restore exactly** (D5): a jump is a state load, so a code mod gets what F7 gives it: its `register_state`
 buffer back, its `reset`, the `LOAD/AFTER` event. A mod whose state that changes the picture or the game is all in its buffer, or
 recomputed from the game, jumps exactly; one that keeps more (animation clocks, caches drawn into the picture) may make the
-frames after a jump differ, which the out-of-step check tells. 3D Monsters keeps its monsters and summons in the buffer and reads
-the models again inside `LOAD/AFTER`, while the game's clock is held. What it does not keep: a fight on the field or the attack
-cards, which the load drops; how far its monsters were in their rest, which they begin again; and the size they have on the
-attack cards, measured again there (`pc_mod_jumps` covers stretches without these). As a script (`examples/mods/lua-3d-monsters`) only the
-fight is dropped (`pc_mod_jumps_script`). Hand Camera holds nothing of its own. The check tells, and the notice says a jump did it (below, "Verification"). A
+frames after a jump differ, which the out-of-step check tells. 3D Monsters keeps its monsters, where each is in its rest, and the
+summons in the buffer and reads the models again inside `LOAD/AFTER`, while the game's clock is held. What it does not keep: a
+fight on the field or the attack cards, which the load drops and which begins again, on the field from the duel's own camera (that
+is kept); and the size the monsters have on the attack cards, measured again there (`pc_mod_jumps` covers stretches without
+these, and the camera). As a script (`examples/mods/lua-3d-monsters`) only the
+fight is dropped (`pc_mod_jumps_script`). Hand Camera holds nothing of its own. The check tells,
+and the notice says a jump did it (below, "Verification"). A
 forward jump into ground not yet played never loads, so it is exact with any mod. Both backends do this: the translated arm64
 one (Android, macOS) did not reset the mods nor send them `LOAD/AFTER` (or `SAVE/BEFORE` as it saved) before issue #567's fix.
 
