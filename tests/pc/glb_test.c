@@ -443,6 +443,9 @@ static void at_the_edges(void)
     make_data();
 }
 
+/* Each of the files below takes less than half a second, with the sanitizers on a busy machine some five; without the reader's limits they took minutes. */
+#define IN_TIME (20 * CLOCKS_PER_SEC)
+
 /* 64 images that are one PNG, of a pixel and four megabytes of a chunk that means nothing: each would be read again. */
 static void many_images(void)
 {
@@ -485,7 +488,7 @@ static void many_images(void)
     began = clock();
     s = Glb_Read(own, 20 + 65536 + 8 + LONG + 4096, why, sizeof(why));
     if (s || !strstr(why, "too long to read")) printf("64 images: %s\n", s ? "taken" : why), failures++;
-    CHECK(clock() - began < 4 * CLOCKS_PER_SEC);
+    CHECK(clock() - began < IN_TIME);
     Glb_Free(s);
     free(own);
 }
@@ -521,7 +524,7 @@ static void in_time(void)
         strcpy(json, many);
         began = clock();
         refused(which == 1 ? "more than 16384 objects" : which == 2 ? "no known kind" : "too long to read");
-        CHECK(clock() - began < 4 * CLOCKS_PER_SEC); /* some hundredths of one, and more with the sanitizers */
+        CHECK(clock() - began < IN_TIME); /* some hundredths of one, and more with the sanitizers */
     }
     free(many);
     many_images();
