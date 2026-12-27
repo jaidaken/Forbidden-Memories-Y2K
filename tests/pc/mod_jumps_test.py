@@ -8,12 +8,18 @@ fight on the field from before it starts to after it ends. Then each is played a
 state loaded: every VBlank from there must hash as it did. Before, each model read again after a load took a VBlank, and
 nothing after it matched.
 
-Not asked of a load that lands inside the fight: the mod drops a fight on a load."""
+Not asked of a load that lands inside the fight: the mod drops a fight on a load.
+
+With --script it is 3D Monsters as a script (examples/mods/lua-3d-monsters) and one more stretch, an attack with the
+monsters standing on its cards, from in the middle of which it has to go on, too. Beside it runs a script that loads a
+model again in its reset(), which takes no time of the game either."""
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 
@@ -25,6 +31,18 @@ BUILD = ROOT / "tmp/pc/game32"
 EXECUTABLE = Path(os.environ.get("YFM_EXECUTABLE") or BUILD / ("memories-pc.exe" if sys.platform == "win32" else "memories-pc"))
 SETTINGS = {"mod.3d-monsters": 1, "mod.3d-monsters.attack": 2, "mod.3d-monsters.effects": 1,
             "mod.3d-monsters.summon": 1, "mod.hand-camera": 1}
+# A script beside: what it loads in reset() is no VBlank, and the angles that no positive number has are no crash.
+PROBE = """yfm.state = {}
+function frame() if yfm.model.field() and not yfm.state.model then yfm.state.model = yfm.model.load(9) end end
+function reset()
+    if not yfm.state.model then return end
+    yfm.model.free(yfm.state.model)
+    yfm.state.model = assert(yfm.model.load(9))
+    local least = -(1 << 31)
+    assert(yfm.game.call("ratan2", 0, least) == 2048 and yfm.game.call("ratan2", least, 0) == -1024)
+    yfm.log("probe: loaded again")
+end
+"""
 DECK = "53,137,69,182,217,89,188,219,243,228,5-34"
 
 
@@ -56,36 +74,54 @@ def stretch(game: yfm_control.Game, name: str, state: Path, press, length: int, 
         print(f"mod_jumps_test: {name}: loaded at {point}, {len(both)} VBlanks as played", flush=True)
 
 
+def set_up(game: yfm_control.Game, work: Path) -> None:
+    """The two states in `work`: a card about to be put down, and an attack about to be made."""
+    game.goto("duel", opponent=1, deck=DECK)
+    game.duel_ready()
+    for _ in range(2):
+        game.play_card(0, face_up=True)
+        game.end_turn()
+    game.wait_turn(("hand",))
+    game._hand_to(0)
+    game.press("cross", hold=4, after=30)
+    game.press("right", hold=4, after=12)
+    game.press("cross", hold=4, after=60)
+    game.save(work / "summon.state")
+    for _ in range(3):
+        game.press("cross", hold=4, after=60)
+    game.step(300)
+    field = game.field()
+    game._cursor_to(yfm_control.FIELD_CURSOR, next(i for i, card in enumerate(field[2]) if card), "field")
+    game.press("cross", hold=4, after=40)
+    targets = [i for i, card in enumerate(field[1]) if card]
+    if targets:
+        game._cursor_to(yfm_control.TARGET_CURSOR, targets[0], "target")
+    game.step(20)
+    game.save(work / "fight.state")
+
+
+def script_mod(user: Path) -> dict[str, int]:
+    """The script and the probe in the player's mods folder; the settings for them."""
+    shutil.copytree(ROOT / "examples/mods/lua-3d-monsters", user / "mods/lua-3d-monsters")
+    (user / "mods/probe").mkdir()
+    (user / "mods/probe/mod.json").write_text(json.dumps({"id": "probe", "script": "main.lua", "script_game": True}))
+    (user / "mods/probe/main.lua").write_text(PROBE)
+    settings = {key.replace("3d-monsters", "lua-3d-monsters"): value for key, value in SETTINGS.items()}
+    return {**settings, "mod.3d-monsters": 0, "mod.probe": 1}
+
+
 def main() -> int:
+    script = "--script" in sys.argv[1:]
     if not EXECUTABLE.is_file() or not os.environ.get("MEMORIES_DISC") or not (EXECUTABLE.parent / "mods/3d-monsters").is_dir():
         print("mod_jumps_test: skipped: needs the game, its mods and MEMORIES_DISC")
         return 77
     with tempfile.TemporaryDirectory(prefix="memories-mod-jumps-") as folder:
         work = Path(folder)
-        with yfm_control.Game(EXECUTABLE, out=work / "game", settings=SETTINGS, mods_dir=EXECUTABLE.parent / "mods",
+        settings = script_mod(work / "game/user") if script else SETTINGS
+        with yfm_control.Game(EXECUTABLE, out=work / "game", settings=settings,
+                              mods_dir=None if script else EXECUTABLE.parent / "mods",   # one named is the only one read
                               env={"SDL_AUDIODRIVER": "dummy", "MEMORIES_TRACE": "mods"}) as game:
-            game.goto("duel", opponent=1, deck=DECK)
-            game.duel_ready()
-            for _ in range(2):
-                game.play_card(0, face_up=True)
-                game.end_turn()
-            game.wait_turn(("hand",))
-            game._hand_to(0)
-            game.press("cross", hold=4, after=30)
-            game.press("right", hold=4, after=12)
-            game.press("cross", hold=4, after=60)
-            game.save(work / "summon.state")
-            for _ in range(3):
-                game.press("cross", hold=4, after=60)
-            game.step(300)
-            field = game.field()
-            game._cursor_to(yfm_control.FIELD_CURSOR, next(i for i, card in enumerate(field[2]) if card), "field")
-            game.press("cross", hold=4, after=40)
-            targets = [i for i, card in enumerate(field[1]) if card]
-            if targets:
-                game._cursor_to(yfm_control.TARGET_CURSOR, targets[0], "target")
-            game.step(20)
-            game.save(work / "fight.state")
+            set_up(game, work)
 
             def put_down() -> None:
                 for _ in range(2):
@@ -93,7 +129,20 @@ def main() -> int:
             stretch(game, "a monster put down", work / "summon.state", put_down, 200, (20, 60, 100, 140))
             stretch(game, "a fight on the field", work / "fight.state", lambda: game.press("cross", hold=4, after=4), 400,
                     (20, 340))
-            assert "fight: case" in game.log_path.read_text(errors="replace"), "no fight was played: nothing was tested"
+            log = game.log_path.read_text(errors="replace")
+            assert "blow lands" in log, "no fight was played: nothing was tested"
+            if script:
+                assert "probe: loaded again" in log and "script error" not in log, "a script did not run"
+        if script:
+            settings.update({"mod.lua-3d-monsters.attack": 0, "mod.lua-3d-monsters.battle": 1})
+            script_mod(work / "cards/user")
+            with yfm_control.Game(EXECUTABLE, out=work / "cards", settings=settings,
+                                  env={"SDL_AUDIODRIVER": "dummy", "MEMORIES_TRACE": "mods"}) as game:
+                set_up(game, work)
+                stretch(game, "monsters on the attack cards", work / "fight.state",
+                        lambda: game.press("cross", hold=4, after=4), 400, (60, 100, 140, 340))
+                log = game.log_path.read_text(errors="replace")
+                assert "on its battle card" in log and "script error" not in log, "no monster stood on a card"
     print("mod_jumps_test: passed")
     return 0
 

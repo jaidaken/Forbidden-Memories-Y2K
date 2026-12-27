@@ -279,7 +279,13 @@ static void apply(void)
      * left. The SPU goes on first, as there (a mod's reset may let its
      * sounds go); the signals stay held until hold(0). */
     Spu_Hold(0);
-    Mods_Reset();
+    {
+        /* A script may load models in its reset(), as a mod does in the event below: no time of the game either. */
+        PlatformClock clock;
+        Platform_ClockHold(&clock);
+        Mods_Reset();
+        Platform_ClockRelease(&clock);
+    }
     /* A mod's replacement sounds are not in a state either: the loaded game's
      * song starts its replacement again, as state.c does. Before, a load here
      * left the replacement of the game it left playing, or none. */
