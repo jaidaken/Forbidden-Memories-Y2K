@@ -20,6 +20,7 @@ if '"library"' in manifest and "unbuilt" not in does:
 if '"script"' in manifest:
     print(f"[t 1 us frame 0 vb 0 mods] {mod} runs main.lua", flush=True)
 frame = jumps = pad = loaded = pressed = 0
+drawn = shown = ""  # a picture is on the screen a frame after it was drawn
 kept = {}
 
 
@@ -30,11 +31,17 @@ def write(data):
         out.write(data)
 
 
+def picture():
+    return f"{frame * 31 + pressed * 1000 * ('counts' in does) + pad * 7 + (99 if 'shows' in does and pad & 0x4000 else 0) + ('late' in does and frame >= 700) + ('loses' in does and loaded and frame > loaded + 40)}"
+
+
 def answer(line):
-    global frame, jumps, pad, loaded, pressed
+    global frame, jumps, pad, loaded, pressed, drawn, shown
     what, *rest = line.split()
     if what == "step":
-        frame += int(rest[0])
+        for _ in range(int(rest[0])):
+            frame += 1
+            drawn, shown = picture(), drawn
         if frame == 500 and "log" in does:
             print(f"[t 1 us frame {frame} vb {frame} mods] {mod}: here", flush=True)
         if frame == 500 and "ends" in does:
@@ -46,7 +53,10 @@ def answer(line):
         pressed += rest[0] == "1" and int(rest[1], 16) == 0x4000 and pad != 0x4000
         pad = int(rest[1], 16) if rest[0] == "1" else pad
     elif what == "hash":
-        return f"ok {frame * 31 + pressed * 1000 * ('counts' in does) + pad * 7 + (99 if 'shows' in does and pad & 0x4000 else 0) + ('late' in does and frame >= 700) + ('loses' in does and loaded and frame > loaded + 40)}"
+        return f"ok {picture()}"
+    elif what == "shot":
+        with open(line.split(" ", 1)[1].rstrip("\n"), "w") as out:
+            out.write(shown)
     elif what == "info":
         return f"ok frame {frame} vblank {frame} mode {3 if jumps else 8} build 1 jumps {jumps} clock x"
     elif what == "jump":
