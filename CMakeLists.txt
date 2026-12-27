@@ -2124,6 +2124,12 @@ if(Python3_Interpreter_FOUND)
         add_test(NAME pc_build_mod_toolchain
             COMMAND "${Python3_EXECUTABLE}" tools/pc/test_build_mod_toolchain.py
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+        # A C mod turned into a script (tools/pc/mod_to_lua.py): pieces of C run natively and as
+        # what they became, in the game's script runtime. Needs a clang; skipped without one.
+        add_test(NAME pc_mod_to_lua
+            COMMAND "${Python3_EXECUTABLE}" tools/pc/test_mod_to_lua.py
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+        set_tests_properties(pc_mod_to_lua PROPERTIES SKIP_RETURN_CODE 77)
         # Every function the SDK's C library declares is lent to a mod of the
         # translated game (Android, macOS), not only to the Windows ones.
         add_test(NAME pc_mod_libc_lent
