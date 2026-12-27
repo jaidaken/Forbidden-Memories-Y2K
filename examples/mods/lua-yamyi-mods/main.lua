@@ -438,6 +438,12 @@ local function library_frame()
     shown = build_table(card, sort, limit)
 end
 
+-- Where the cursor moves: frame() came before it, and the picture would be without the panel until the next.
+game.hook("Library_UpdateScreen", function(original)
+    original()
+    library_frame()
+end)
+
 local BACK, TITLE_BACK, BORDER, BEVEL, RULE, STRIPE = 0x0B0E13, 0x1B2430, 0x39424F, 0x55616F, 0x2A3240, 0xFFFFFF
 local WHITE, NUMBER, HEAD, NAME, POOL, WEIGHT = 0xFFFFFF, 0x8FA0B4, 0x7E8A9A, 0xDCE3EB, 0x93A0B0, 0xB9C6D6
 local SCORE, FOOT, NONE, ALPHA = 0x7FC9FF, 0x76818F, 0xE8A85C, 205
