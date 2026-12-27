@@ -84,25 +84,28 @@ def stretch(game: yfm_control.Game, name: str, state: Path, press, length: int, 
 def in_the_fight(game: yfm_control.Game, state: Path, point: int, length: int) -> None:
     """The fight of `state` loaded in its middle, where the camera is the fight's."""
     def distances(count: int) -> list[int]:
+        """How far the camera is, while the battle waits for the fight: the duel's own goes nearer after it."""
         out = []
         for _ in range(count):
             game.step(1)
-            out.append(int.from_bytes(game.peek("gViewState_Current", 2), "little", signed=True))
+            if game.phase() == 9 and game.u8("gDuel_bSceneSubStep") == 2:
+                out.append(int.from_bytes(game.peek("gViewState_Current", 2), "little", signed=True))
         return out
 
     def view() -> bytes:
         return game.peek("gViewState_Current", 4) + game.peek("gViewState_Current", 12, 0x1C)
     game.load(state)
     game.press("cross", hold=4, after=4)
-    distances(point)
+    before = distances(point)
     middle = state.with_name("in-the-fight.state")
     game.save(middle)
-    moved, played = view(), distances(length)
+    moved, played = view(), before + distances(length)
     home = view()
-    assert moved != home, f"at {point} the camera is not in the fight"
+    assert before and moved != home, f"at {point} the camera is not in the fight"
+    assert min(played) < max(played), "the fight's camera did not move"
     game.load(middle)
     after = distances(length + point)
-    assert min(after) == min(played), f"loaded in a fight: the camera went in to {min(after)}, as played to {min(played)}"
+    assert after and min(after) == min(played), f"loaded in a fight: the camera went in to {min(after, default=None)}, as played to {min(played)}"
     assert view() == home, "loaded in a fight: the camera did not come back to where the duel had it"
     print(f"mod_jumps_test: loaded in the middle of a fight: in to {min(after)} and back, as played", flush=True)
 

@@ -148,6 +148,7 @@ int main(void)
     EXPECT(fight_moved && gViewState_Current.distance == 600 && gViewState_Current.angle != -300 && gViewState_Current.view.vry == -50);
     keep();
     reset();
+    memset(&fight_view, 0, sizeof(fight_view)); /* as in a new process */
     orbits = 0;
     EXPECT(!fight_moved && attack.phase == ATTACK_IDLE && gViewState_Current.distance == 600); /* as the state has it */
     restore();
