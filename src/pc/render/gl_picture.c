@@ -241,6 +241,7 @@ static const SoftGpuRecorder recorder = {record_gp0, record_load, record_move, r
  * changed (sync_pack), as counts: the log turns them into bytes. */
 static struct {
     unsigned resolves, blits, copies, quads, draws, vram_uploads, map_uploads, patches;
+    unsigned triangles, plain; /* the picture's, and those plain_programs drew */
     unsigned flushes; /* that drew something, and the banks' bytes they compared and uploaded */
     size_t bank_compared, bank_uploaded;
     double resolve_px, blit_px, copy_px, quad_px;
@@ -2403,8 +2404,9 @@ static void bind_attributes(void)
 }
 
 /* What the runs sample of each bank (bank_marks), a triangle at a time: every
- * program that reads a bank reads it through texel_word, or HD text's palette
- * row, of the triangle's flat attributes. */
+ * program that reads a bank reads it through texel_word (or the same words,
+ * plain_programs), or HD text's palette row, of the triangle's flat
+ * attributes. */
 static int mark_banks(void)
 {
     size_t r, t;
@@ -2827,8 +2829,6 @@ static GLint ul_picture_size, ul_pack_entry, ul_pack_size, ul_pack_origin, ul_pa
 static LeanHead *lean_heads;
 static int lean_head_count;
 static unsigned lean_maps = ~0u;
-static unsigned char *lean_of; /* per triangle of the flush: drawn by lean_program */
-static size_t lean_room;
 
 static const char *lean_vertex_source =
 #ifdef __APPLE__
@@ -2995,7 +2995,7 @@ static void lean_read_maps(void)
 typedef struct LeanEntry {
     int head, crop_left, crop_width, rows, per, width, height; /* head 0: none */
 } LeanEntry;
-static LeanEntry *lean_runs; /* per run of the flush, as lean_mark found it */
+static LeanEntry *lean_runs; /* per run of the flush, as kinds_mark found it */
 static size_t lean_run_room;
 
 static int lean_entry(const Run *run, LeanEntry *out)
@@ -3048,20 +3048,196 @@ static int lean_triangle(GlVertex *t, const LeanEntry *e)
     return 1;
 }
 
-/* Before the vertices go up: which triangles lean_program draws. 0 when
- * none (the option off, or nothing of the pack's it can draw). */
-static int lean_mark(void)
+/* --- plain primitives -----------------------------------------------------
+ * Most of what the game draws is plain: a texel of 4 or 8 bits through its
+ * palette, no texture window, no pack's image, no HD text, no perspective.
+ * `program` finds that out again at each pixel, and the code of the cases it
+ * is not (the loops that average HD text and pack images, a burning card)
+ * takes every register the GPU gives a thread, so that a phone's runs half
+ * the threads it could. plain_programs are what is left for such a
+ * primitive, with the same sums in the same order, so the picture is the
+ * same: on a Mali-G52 3.0 cycles a pixel with all the threads, against 6.8
+ * and the branches with half of them (Arm's offline compiler, malioc).
+ *
+ * Opaque and semi-transparent (modes 0, 1 and 3), 4 and 8 bits are told
+ * apart by flat words, so that a run is cut in few draws. The second program
+ * (PLAIN_BANK) is the same for a primitive that samples a texture bank,
+ * which can also fade. An anti-aliased triangle (flag 64) is `program`'s. */
+enum { DRAW_MAIN, DRAW_LEAN, DRAW_PLAIN, DRAW_BANK }; /* what draws a triangle */
+static GLuint plain_programs[2];                      /* DRAW_PLAIN's and DRAW_BANK's */
+static GLint up_picture_size[2], up_texel_back[2];
+static int plain_tried;
+static unsigned char *kind_of; /* per triangle of the flush */
+static size_t kind_room;
+
+static const char *plain_vertex_source =
+#ifdef __APPLE__
+    "#version 150\n"
+#else
+    "#version 130\n"
+#endif
+    "uniform vec2 picture_size;\n"
+    "in vec2 position;\n"
+    "in vec2 texcoord;\n"
+    "in vec4 color;\n"
+    "in ivec4 texture_page;\n"
+    "in ivec4 texture_mode;\n"
+    "in ivec4 texture_bounds;\n"
+    "noperspective out vec2 uv;\n"
+    "noperspective out vec3 rgb;\n"
+    "flat out uvec4 what;\n"
+    "void main() {\n"
+    "    int flags = int(color.a), bits = texture_mode.x == 0 ? 4 : 8;\n"
+    "    gl_Position = vec4(position.x / picture_size.x * 2.0 - 1.0, position.y / picture_size.y * 2.0 - 1.0, 0.0, 1.0);\n"
+    "    uv = texcoord;\n"
+    "    rgb = color.rgb;\n"
+    "    what = uvec4(texture_page.x * 16 | texture_page.y << 16, texture_page.z | texture_page.w << 16,\n"
+    "                 texture_bounds.x | texture_bounds.y << 8 | texture_bounds.z << 16 | texture_bounds.w << 24,\n"
+    "                 bits | (flags & 3) << 5 | ((1 << bits) - 1) << 8 | texture_mode.y << 16 | texture_mode.z << 18 |\n"
+    "                 (texture_mode.w & 255) << 24);\n"
+    "}\n";
+
+/* what: page x in bits | page y << 16; palette x | y << 16; the texels'
+ * bounds, a byte each; then the bits of a texel, 32 raw, 64
+ * semi-transparent, the texel's mask << 8, blend mode << 16, bank << 18,
+ * fade << 24. */
+static const char *plain_fragment_source =
+#ifdef __APPLE__
+    "#version 150\n"
+#else
+    "#version 130\n"
+#endif
+    "#ifdef PLAIN_BANK\n"
+    "uniform usampler2DArray banks;\n"
+    "#define WORD(x, y) texelFetch(banks, ivec3(int(x), int(y), int((what.w >> 18) & 31u) - 1), 0).r\n"
+    "#else\n"
+    "uniform usampler2D vram;\n"
+    "#define WORD(x, y) texelFetch(vram, ivec2(int(x), int(y)), 0).r\n"
+    "#endif\n"
+    "noperspective in vec2 uv;\n"
+    "noperspective in vec3 rgb;\n"
+    "uniform vec2 texel_back;\n" /* `back`: the scale, and (scale - 1) / scale */
+    "flat in uvec4 what;\n"
+    "out vec4 fragment;\n"
+    "void main() {\n"
+    "    vec3 c = floor(rgb + 1.0 / 256.0);\n"
+    "    vec2 st = uv;\n"
+    "    st += (min(max(-dFdx(uv), 0.0) * texel_back.x, 1.0) + min(max(-dFdy(uv), 0.0) * texel_back.x, 1.0)) * texel_back.y;\n"
+    "    st += 1.0 / 256.0;\n"
+    "    ivec2 at = clamp(ivec2(floor(st)), ivec2(int(what.z & 255u), int((what.z >> 8) & 255u)),\n"
+    "                     ivec2(int((what.z >> 16) & 255u), int(what.z >> 24)));\n"
+    "    uint bit = (what.x & 65535u) + uint(at.x) * (what.w & 31u);\n"
+    "    uint w = WORD((bit >> 4) & 1023u, (what.x >> 16) + uint(at.y));\n"
+    "    uint word = WORD(((what.y & 65535u) + ((w >> (bit & 15u)) & ((what.w >> 8) & 255u))) & 1023u, what.y >> 16);\n"
+    "    if (word == 0u) discard;\n"
+    "    uvec3 k = uvec3(word, word >> 5, word >> 10) & 31u;\n"
+    "    vec3 t = vec3((k << 3u) | (k >> 2u));\n"
+    "    c = min((what.w & 32u) != 0u ? t : floor(t * c / 128.0), 255.0);\n"
+    "    float alpha = 0.0;\n"
+    "    if ((what.w & (word >> 9) & 64u) != 0u) {\n"
+    "        uint blend = (what.w >> 16) & 3u;\n"
+    "        alpha = 1.0;\n"
+    "        if (blend == 0u) { c *= 0.5; alpha = 0.5; }\n"
+    "        else if (blend == 3u) c = floor(c * 0.25);\n"
+    "    }\n"
+    "#ifdef PLAIN_BANK\n"
+    "    if ((what.w >> 24) != 0u) {\n"
+    "        float f = float(what.w >> 24) / 255.0;\n"
+    "        c *= 1.0 - f;\n"
+    "        alpha = 1.0 - (1.0 - alpha) * (1.0 - f);\n"
+    "    }\n"
+    "#endif\n"
+    "    fragment = vec4(c / 255.0, alpha);\n"
+    "}\n";
+
+/* plain_programs, made the first time something can use them; 0 when one
+ * cannot be (everything then draws as before). */
+static int plain(void)
 {
-    size_t r, n = vertex_count / 3, any = 0;
-    if (!hd_fast) return 0;
-    for (r = 0; r < run_count && (runs[r].pack <= 0 || runs[r].subtractive); r++) {}
-    if (r == run_count || !lean()) return 0; /* no run of a pack's: the maps can wait */
-    if (lean_maps != TexturePack_MapGeneration()) lean_read_maps();
-    if (n > lean_room) {
-        unsigned char *more = realloc(lean_of, n);
+    int bank;
+    if (plain_tried) return plain_programs[0] != 0;
+    plain_tried = 1;
+    for (bank = 0; bank < 2; bank++) {
+        GLuint vs = compile(GL_VERTEX_SHADER, plain_vertex_source, NULL, NULL), fs, made;
+        GLint ok = 0;
+        fs = vs ? compile(GL_FRAGMENT_SHADER, plain_fragment_source, bank ? "#define PLAIN_BANK 1\n" : NULL, NULL) : 0;
+        if (!fs) {
+            if (vs) gl_DeleteShader(vs);
+            break;
+        }
+        made = gl_CreateProgram();
+        gl_AttachShader(made, vs);
+        gl_AttachShader(made, fs);
+        gl_BindAttribLocation(made, 0, "position");
+        gl_BindAttribLocation(made, 1, "texcoord");
+        gl_BindAttribLocation(made, 2, "color");
+        gl_BindAttribLocation(made, 3, "texture_page");
+        gl_BindAttribLocation(made, 4, "texture_mode");
+        gl_BindAttribLocation(made, 6, "texture_bounds");
+        gl_LinkProgram(made);
+        gl_DeleteShader(vs);
+        gl_DeleteShader(fs);
+        gl_GetProgramiv(made, GL_LINK_STATUS, &ok);
+        if (!ok) {
+            char log[2048];
+            gl_GetProgramInfoLog(made, sizeof(log), NULL, log);
+            fprintf(stderr, "memories-pc: OpenGL picture: plain primitives: %s\n", log);
+            gl_DeleteProgram(made);
+            break;
+        }
+        plain_programs[bank] = made;
+        up_picture_size[bank] = gl_GetUniformLocation(made, "picture_size");
+        up_texel_back[bank] = gl_GetUniformLocation(made, "texel_back");
+        gl_UseProgram(made);
+        gl_Uniform1i(gl_GetUniformLocation(made, bank ? "banks" : "vram"), bank ? 2 : 0);
+    }
+    if (bank < 2 && plain_programs[0]) {
+        gl_DeleteProgram(plain_programs[0]);
+        plain_programs[0] = 0;
+    }
+    gl_UseProgram(program);
+    return plain_programs[0] != 0;
+}
+
+/* What draws the triangle at t of a run without a window: DRAW_PLAIN or
+ * DRAW_BANK, or DRAW_MAIN. */
+static int plain_triangle(const GlVertex *t)
+{
+    if ((t->flags & (4 | 8 | 16 | 32 | 64 | 128)) != 4 || t->depth > 1) return DRAW_MAIN;
+    if (t->unused & (t->bank ? ~(256 | 255) : ~256)) return DRAW_MAIN; /* burning, or a pack's */
+    if (t->bounds[0] > t->bounds[2] || t->bounds[1] > t->bounds[3] || t->bounds[2] > 255 || t->bounds[3] > 255)
+        return DRAW_MAIN; /* `what` has a byte for each */
+    return t->bank ? DRAW_BANK : DRAW_PLAIN;
+}
+
+/* MEMORIES_GL_PLAIN=0: every primitive with `program`, to compare. */
+static int plain_wanted(void)
+{
+    static int wanted = -1;
+    if (wanted < 0) {
+        const char *env = getenv("MEMORIES_GL_PLAIN");
+        wanted = !env || strcmp(env, "0") != 0;
+    }
+    return wanted;
+}
+
+/* Before the vertices go up: what draws each triangle (kind_of). 0 when all
+ * are DRAW_MAIN. */
+static int kinds_mark(void)
+{
+    size_t r, t, n = vertex_count / 3, packs = 0;
+    int any = 0, fine = !tex_xbr_now && plain_wanted() && plain();
+    if (hd_fast) {
+        for (r = 0; r < run_count; r++) packs += runs[r].pack > 0 && !runs[r].subtractive;
+        if (packs && !lean()) packs = 0;
+    }
+    if (!fine && !packs) return 0;
+    if (packs && lean_maps != TexturePack_MapGeneration()) lean_read_maps();
+    if (n > kind_room) {
+        unsigned char *more = realloc(kind_of, n);
         if (!more) return 0;
-        lean_of = more;
-        lean_room = n;
+        kind_of = more;
+        kind_room = n;
     }
     if (run_count > lean_run_room) {
         LeanEntry *more = realloc(lean_runs, run_count * sizeof(*more));
@@ -3069,52 +3245,63 @@ static int lean_mark(void)
         lean_runs = more;
         lean_run_room = run_count;
     }
-    memset(lean_of, 0, n);
+    memset(kind_of, DRAW_MAIN, n);
     for (r = 0; r < run_count; r++) {
-        LeanEntry *e = &lean_runs[r];
-        size_t t;
-        if (!lean_entry(&runs[r], e)) {
-            e->head = 0;
-            continue;
-        }
-        for (t = runs[r].first; t + 2 < runs[r].first + runs[r].count; t += 3) {
-            if (lean_triangle(&vertices[t], e)) {
-                lean_of[t / 3] = 1;
-                any = 1;
-            }
+        const Run *run = &runs[r];
+        const int leans = packs && lean_entry(run, &lean_runs[r]);
+        const int plains = fine && !run->subtractive && !(flush_fetching && run->fetch) && !run->window[0] && !run->window[1];
+        if (!leans) lean_runs[r].head = 0;
+        if (!leans && !plains) continue;
+        for (t = run->first; t + 2 < run->first + run->count; t += 3) {
+            int kind = leans && lean_triangle(&vertices[t], &lean_runs[r]) ? DRAW_LEAN : DRAW_MAIN;
+            if (kind == DRAW_MAIN && plains) kind = plain_triangle(&vertices[t]);
+            kind_of[t / 3] = (unsigned char)kind;
+            any |= kind;
         }
     }
-    return any != 0;
+    return any;
 }
 
-/* Run r: in order, its lean triangles with lean_program and the rest with
- * the program above, a draw for each stretch of one kind. Its entry's
- * image is bound (bind_pack_entry). */
-static void lean_draw(size_t r)
+/* Run r, in order: a draw for each stretch of one kind. Its entry's image
+ * is bound (bind_pack_entry) when `bound`; when it could not be (out of
+ * memory) its lean triangles are drawn from VRAM, their texels moved by up
+ * to about two texels. */
+static void kinds_draw(size_t r, int bound)
 {
     const Run *run = &runs[r];
     const LeanEntry *e = &lean_runs[r];
-    size_t t = run->first, end = run->first + run->count, stretches = 0;
+    size_t t = run->first, end = run->first + run->count;
+    int now = DRAW_MAIN;
+    if (t < end) stats.draws--; /* the run's, counted by flush_runs */
     while (t < end) {
-        int kind = e->head && lean_of[t / 3];
         size_t from = t;
-        while (t < end && (e->head && lean_of[t / 3]) == kind) t += 3;
-        if (kind) {
-            const LeanHead *h = &lean_heads[e->head];
-            gl_UseProgram(lean_program);
-            gl_Uniform2f(ul_picture_size, (float)(SOFT_GPU_WIDTH * scale), (float)(SOFT_GPU_HEIGHT * scale));
-            gl_Uniform4i(ul_pack_entry, e->head, e->crop_left, e->crop_width, e->rows);
-            gl_Uniform3i(ul_pack_size, fitted(e->width), fitted(e->height), e->per);
-            gl_Uniform2i(ul_pack_origin, h->ox, h->oy);
-            gl_Uniform1i(ul_pack, 5);
-            glDrawArrays(GL_TRIANGLES, (GLint)from, (GLsizei)(t - from));
-            gl_UseProgram(fetch_in_use ? fetch_program : program);
-        } else {
-            glDrawArrays(GL_TRIANGLES, (GLint)from, (GLsizei)(t - from));
+        int kind = kind_of[t / 3];
+        while (t < end && kind_of[t / 3] == kind) t += 3;
+        if (kind == DRAW_LEAN && !bound) kind = DRAW_MAIN;
+        if (kind != now) {
+            if (kind == DRAW_MAIN) {
+                gl_UseProgram(fetch_in_use ? fetch_program : program);
+            } else if (kind == DRAW_LEAN) {
+                const LeanHead *h = &lean_heads[e->head];
+                gl_UseProgram(lean_program);
+                gl_Uniform2f(ul_picture_size, (float)(SOFT_GPU_WIDTH * scale), (float)(SOFT_GPU_HEIGHT * scale));
+                gl_Uniform4i(ul_pack_entry, e->head, e->crop_left, e->crop_width, e->rows);
+                gl_Uniform3i(ul_pack_size, fitted(e->width), fitted(e->height), e->per);
+                gl_Uniform2i(ul_pack_origin, h->ox, h->oy);
+                gl_Uniform1i(ul_pack, 5);
+            } else {
+                gl_UseProgram(plain_programs[kind == DRAW_BANK]);
+                gl_Uniform2f(up_picture_size[kind == DRAW_BANK], (float)(SOFT_GPU_WIDTH * scale),
+                             (float)(SOFT_GPU_HEIGHT * scale));
+                gl_Uniform2f(up_texel_back[kind == DRAW_BANK], (float)scale, 1.0f - 1.0f / (float)scale);
+            }
+            now = kind;
         }
-        stretches++;
+        glDrawArrays(GL_TRIANGLES, (GLint)from, (GLsizei)(t - from));
+        stats.draws++;
+        if (kind >= DRAW_PLAIN) stats.plain += (unsigned)(t - from) / 3;
     }
-    if (stretches > 1) stats.draws += (unsigned)(stretches - 1);
+    if (now != DRAW_MAIN) gl_UseProgram(fetch_in_use ? fetch_program : program);
 }
 
 /* Whether this replay draws the pack's images with lean_program: the
@@ -3250,7 +3437,7 @@ static void fetch_use(int on)
 static void flush_runs(void)
 {
     size_t i;
-    int origin_x = 0, origin_y = 0, leaning, bound;
+    int origin_x = 0, origin_y = 0, kinds, bound;
     /* A host lookup made since the last flush (HdText_Hud, ...) may have
      * settled held work the last upload missed: its patch, before these
      * primitives draw, and before the transfer or the end of the replay
@@ -3265,7 +3452,7 @@ static void flush_runs(void)
         return;
     }
     group_runs();
-    flush_fetching = fetch_join(); /* before lean_mark, which takes the runs by index */
+    flush_fetching = fetch_join(); /* before kinds_mark, which takes the runs by index */
     for (i = 0; i < run_count && !pack_drawn; i++) pack_drawn = runs[i].pack > 0;
     stats.flushes++;
     sync_banks();
@@ -3290,10 +3477,11 @@ static void flush_runs(void)
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_SRC_ALPHA);
     models_upload();
-    leaning = lean_mark(); /* before the vertices go up: it moves the lean ones' texels */
+    kinds = kinds_mark(); /* before the vertices go up: it moves the lean ones' texels */
     bind_attributes();
     gl_BufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(vertex_count * sizeof(GlVertex)), vertices, GL_STREAM_DRAW);
     stats.draws += (unsigned)run_count;
+    stats.triangles += (unsigned)vertex_count / 3;
     for (i = 0; i < run_count; i++) {
         const Run *run = &runs[i];
         if (i == 0 || run->wide != runs[i - 1].wide) {
@@ -3326,9 +3514,7 @@ static void flush_runs(void)
         }
         if (!run->subtractive) {
             gl_Uniform1i(u_pass, 0);
-            /* Not bound (out of memory): drawn from VRAM, its lean
-             * triangles' texels moved by up to about two texels. */
-            if (leaning && bound) lean_draw(i);
+            if (kinds) kinds_draw(i, bound);
             else glDrawArrays(GL_TRIANGLES, (GLint)run->first, (GLsizei)run->count);
         } else {
             /* Its opaque texels, then its semi-transparent ones subtracted. */
@@ -3899,10 +4085,11 @@ int GlPicture_Replay(void)
             LOG(LOG_FRAMES, "OpenGL picture: %u us per replay at %dx", total_us / 120, scale);
             LOG(LOG_FRAMES,
                 "OpenGL picture per replay at %dx, %dx MSAA: %.1f resolves (%.1f Msamples), %.1f blits (%.1f Mpx), "
-                "%.1f copies (%.1f Mpx), %.1f copy quads (%.1f Msamples), %.1f draw calls",
+                "%.1f copies (%.1f Mpx), %.1f copy quads (%.1f Msamples), %.1f draw calls, "
+                "%.1f triangles, %.1f of them plain",
                 scale, samples, stats.resolves / 120.0, stats.resolve_px / 120e6, stats.blits / 120.0,
                 stats.blit_px / 120e6, stats.copies / 120.0, stats.copy_px / 120e6, stats.quads / 120.0,
-                stats.quad_px / 120e6, stats.draws / 120.0);
+                stats.quad_px / 120e6, stats.draws / 120.0, stats.triangles / 120.0, stats.plain / 120.0);
             /* VRAM is 1024 x 512 16-bit words; the maps 16 and 32 bits a word. */
             LOG(LOG_FRAMES,
                 "OpenGL picture uploads per replay: VRAM %.2f MB, texture pack maps %.2f MB (%u in 120), "
@@ -4170,6 +4357,8 @@ static void delete_names(void)
         gl_DeleteProgram(program);
     }
     if (lean_program) gl_DeleteProgram(lean_program);
+    if (plain_programs[0]) gl_DeleteProgram(plain_programs[0]);
+    if (plain_programs[1]) gl_DeleteProgram(plain_programs[1]);
     mesh_delete();
     models_delete();
     if (fetch_program) gl_DeleteProgram(fetch_program);
@@ -4209,10 +4398,10 @@ static void forget_names(void)
     program = buffer = vertex_array = 0;
     mesh_forget();
     models_forget();
-    lean_program = 0;
+    lean_program = plain_programs[0] = plain_programs[1] = 0;
     fetch_program = 0; /* made again with `program` (make_program) */
     flush_fetching = fetch_in_use = 0;
-    lean_tried = 0; /* made again in the new context, when wanted */
+    lean_tried = plain_tried = 0; /* made again in the new context, when wanted */
     lean_maps = ~0u;
     vram_texture = vram_scratch = vram_fbo = vram_scratch_fbo = 0;
     picture_texture = picture_scratch = picture_fbo = picture_scratch_fbo = 0;
