@@ -63,7 +63,7 @@ def answer(line):
             write(b"abcdefgh")
     elif what in ("save", "load"):
         if what == "save":
-            with open(rest[0], "wb") as out:
+            with open(line.split(" ", 1)[1].rstrip("\n"), "wb") as out:
                 memory = bytearray(64)
                 memory[9] = "memory" in does and frame >= 500
                 out.write(b"\0" * 16 + struct.pack("<16sI", b"memory", 64) + memory)
@@ -78,7 +78,7 @@ with socket.socket() as listener:
     listener.listen(1)
     connection, _ = listener.accept()
     connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-    for line in connection.makefile("r"):
+    for line in connection.makefile("r", encoding="utf-8"):
         connection.sendall((answer(line) + "\n").encode())
         if line.startswith("quit"):
             break
