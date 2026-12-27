@@ -1667,7 +1667,7 @@ asks), and a play's `P` lines go through `Settings_Override`.
 did whatever the player has turned up: while it is on, `Settings_Get` gives `internal_scale` 1 (the software GPU's picture,
 with its dithering) and 0 for `gpu_models`, `msaa`, `xbr`, `hd_text` and `pgxp` (`console_look[]`, settings.c). Aspect,
 CRT, colour, filtering, texture packs and mods are the player's as ever; a pack is drawn at 1x too, at the console's
-detail. Like an override it is a layer and not a change:
+detail. A mod's own scene (`notes/gpu-scenes.md`) is not, so the game's field is seen in its place. Like an override it is a layer and not a change:
 
 - `stored[]` keeps the player's values, so a save writes them, and they are back when it is turned off, at any moment.
   `Settings_Set` on one of the six changes only what is stored (no observer is told) until then;
