@@ -4723,18 +4723,27 @@ carry names, and a card a mod adds reads like the rest.
 ### Plain primitives
 
 Most of what the game draws is a texel of 4 or 8 bits through its palette
-and nothing else: no texture window, pack image, HD text, perspective,
-anti-aliasing or xBR. The picture's program can do all of those, and to
+and nothing else: no texture window, pack image, HD text, perspective
+or xBR. The picture's program can do all of those, and to
 have the code there costs each pixel: it takes all 64 registers, with which
 a Mali runs half its threads, and a plain texel's path through it is 6.8
 cycles besides its branches (`malioc`, Mali-G52). `gl_picture.c` draws the
 plain triangles with programs that hold that path alone (`plain_programs`:
 one for VRAM, one for a texture bank, with its fade): 3.0 cycles, 26
-registers, all the threads. Opaque and semi-transparent (modes 0, 1 and 3)
+registers, all the threads. The 3D models the GPU draws have one more of the
+kind (`model_plain`, `gl_models.inc`), tried on a sample triangle as the first
+model is drawn: a driver that gets it wrong draws them with the picture's own,
+and the log says so. With anti-aliasing rectangles are still plain and
+polygons are not. Opaque and semi-transparent (modes 0, 1 and 3)
 are drawn together; subtractive, untextured and 16-bit primitives, and all
 that is named above, are drawn by the picture's program as before, in the
-same order. There is no setting: the sums are the same ones, so the picture
-is. `MEMORIES_GL_PLAIN=0` draws everything with the picture's program, to
+same order. There is no setting: the sums are the same ones, in the same
+order, and the picture is the same but for rare roundings of 1 or 2 levels,
+where a color interpolated across a polygon falls on a whole number (13
+pixels in the 7,107 pictures of the 3D Monsters replay on Mesa; none of
+30.6 million on a Samsung A22). On that phone (Mali-G52) at 4x, without a
+texture pack, a duel with ten 3D monsters went from 36.9 to 60 frames a
+second, and one without the mod from 46 to 60. `MEMORIES_GL_PLAIN=0` draws everything with the picture's program, to
 compare; `MEMORIES_TRACE=frames` says how many triangles were plain.
 
 ### Fast HD pack drawing

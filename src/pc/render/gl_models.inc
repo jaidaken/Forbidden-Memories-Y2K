@@ -15,8 +15,9 @@
  *
  * The fragment shader is the picture's own (fragment_source with MODEL): what
  * no model's polygon can be is left out of it, and nothing else. Without
- * anti-aliasing, depths or xBR it is plain_fragment_source instead, which says
- * the same of such a polygon for half the cycles (model_plain). */
+ * anti-aliasing, depths or xBR it is plain_fragment_source instead
+ * (model_plain): the same but for rare roundings of 1 or 2 levels, for half
+ * the cycles. */
 #define MODEL_ROWS 64           /* models drawn in one flush: past them it is flushed */
 #define POSE_VIEW (GPU_MODEL_PARTS * 4) /* the texel of a row where the view begins: four */
 #define POSE_WIDTH (POSE_VIEW + 4)
