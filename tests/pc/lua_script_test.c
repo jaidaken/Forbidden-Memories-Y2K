@@ -40,6 +40,31 @@ static int counted(lua_State *L)
     return 1;
 }
 
+/* steps(): those of the counted() call running, so far. */
+static int steps(lua_State *L)
+{
+    lua_pushinteger(L, (lua_Integer)counted_steps * COUNT_STEP);
+    return 1;
+}
+
+/* text(path): a file's bytes, for a test that looks at a source. */
+static int text(lua_State *L)
+{
+    FILE *file = fopen(luaL_checkstring(L, 1), "rb");
+    luaL_Buffer out;
+    size_t count;
+    if (!file) return luaL_error(L, "%s cannot be read", lua_tostring(L, 1));
+    luaL_buffinit(L, &out);
+    do {
+        char *room = luaL_prepbuffer(&out);
+        count = fread(room, 1, LUAL_BUFFERSIZE, file);
+        luaL_addsize(&out, count);
+    } while (count);
+    fclose(file);
+    luaL_pushresult(&out);
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     lua_State *L = luaL_newstate();
@@ -54,6 +79,10 @@ int main(int argc, char **argv)
     }
     lua_pushcfunction(L, counted);
     lua_setglobal(L, "counted");
+    lua_pushcfunction(L, steps);
+    lua_setglobal(L, "steps");
+    lua_pushcfunction(L, text);
+    lua_setglobal(L, "text");
     lua_pushcfunction(L, traceback);
     failed = luaL_loadfile(L, argv[1]) != LUA_OK;
     if (!failed) {

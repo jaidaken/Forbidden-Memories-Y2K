@@ -263,8 +263,10 @@ Matrix *RotMatrixYXZ_gte(ShortVector *r, Matrix *m)
 PSXLONG ratan2(PSXLONG y, PSXLONG x)
 {
     const int16_t *table = (const int16_t *)0x80099638u;
-    int negative_x = x < 0, negative_y = y < 0;
-    int32_t ax = negative_x ? -(int32_t)x : (int32_t)x, ay = negative_y ? -(int32_t)y : (int32_t)y, angle;
+    const int negative_x = x < 0, negative_y = y < 0;
+    /* The least number has no positive one: a script may give it. */
+    int32_t ax = x < -0x7FFFFFFF ? 0x7FFFFFFF : negative_x ? -(int32_t)x : (int32_t)x;
+    int32_t ay = y < -0x7FFFFFFF ? 0x7FFFFFFF : negative_y ? -(int32_t)y : (int32_t)y, angle;
     if (!ax && !ay) {
         return 0;
     }

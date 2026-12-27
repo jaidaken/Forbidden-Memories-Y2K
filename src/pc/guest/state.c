@@ -618,7 +618,13 @@ static void apply(void)
     free(pending_image);
     pending_image = NULL;
     Spu_Hold(0);
-    Mods_Reset(); /* another game: whatever the mods were holding is not it */
+    {
+        /* A script may load models in its reset(), as a mod does in the event below: no time of the game either. */
+        PlatformClock clock;
+        Platform_ClockHold(&clock);
+        Mods_Reset(); /* another game: whatever the mods were holding is not it */
+        Platform_ClockRelease(&clock);
+    }
     AudioReplace_StateLoaded(); /* replacement sounds are not in the state: the song restarts */
     {
         /* A mod loads here what it had in the saved game (3D Monsters' models), and the loader polls the

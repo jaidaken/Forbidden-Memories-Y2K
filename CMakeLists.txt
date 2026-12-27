@@ -877,6 +877,9 @@ if(BUILD_TESTING)
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     add_test(NAME pc_editor_added COMMAND memories_lua_script_test tests/pc/editor_added_test.lua
         editor/added_cards.lua editor/names.lua WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    # 3D Monsters as a script (examples/mods/lua-3d-monsters) over a stand-in of the game: its fights, its budget, its errors.
+    add_test(NAME pc_lua_3d_monsters COMMAND memories_lua_script_test tests/pc/lua_3d_monsters_test.lua
+        examples/mods/lua-3d-monsters/main.lua src/pc/mods/script_functions.inc WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     # The editor's Save end to end: its Lua project through the real C writer (editor_data.c, mod_project.c).
     add_executable(memories_editor_save_test tests/pc/editor_save_test.c src/pc/platform/editor_data.c
         src/pc/mods/mod_project.c src/pc/mods/json_write.c src/pc/mods/json.c src/pc/platform/paths.c
@@ -2202,6 +2205,11 @@ if(Python3_Interpreter_FOUND)
             COMMAND "${Python3_EXECUTABLE}" tests/pc/mod_jumps_test.py
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
         set_tests_properties(pc_mod_jumps PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1200)
+        # The same of 3D Monsters as a script, and a script that loads a model in its reset().
+        add_test(NAME pc_mod_jumps_script
+            COMMAND "${Python3_EXECUTABLE}" tests/pc/mod_jumps_test.py --script
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+        set_tests_properties(pc_mod_jumps_script PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1800)
         # A control client is answered while the game is paused: info, step 0, peek
         # and quit; the rest waits (notes/agent-control.md). Needs the game and
         # MEMORIES_DISC; skipped without them, as on CI.
