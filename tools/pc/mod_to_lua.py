@@ -6019,7 +6019,13 @@ def main(arguments_=None):
     source = os.path.abspath(options.mod)
     if not os.path.exists(os.path.join(source, "mod.json")):
         sys.exit(f"mod_to_lua: {options.mod}: no mod.json (notes/modding.md)")
+    try:
+        manifest = read_manifest(source)
+    except c_side.Problem as problem:
+        sys.exit(f"mod_to_lua: {problem}")
     if not any(name.endswith(".c") for name in os.listdir(source)):
+        if manifest.get("library") or manifest.get("libraries"):
+            sys.exit(f"mod_to_lua: {options.mod}: the mod is C and only what a compiler made of it is here: the .c files are needed")
         print(f"{os.path.basename(source)}: no .c files, so nothing to convert: the mod works as it is, on every system")
         return 0
     target = os.path.abspath(options.out or source + "-lua")
@@ -6027,10 +6033,6 @@ def main(arguments_=None):
         sys.exit("mod_to_lua: --out is the C mod's own folder")
     if os.path.exists(target) and not os.path.isdir(target):
         sys.exit(f"mod_to_lua: {target} is a file")
-    try:
-        manifest = read_manifest(source)
-    except c_side.Problem as problem:
-        sys.exit(f"mod_to_lua: {problem}")
     if manifest.get("script"):
         sys.exit(f"mod_to_lua: the mod has a script already ({manifest['script']}), and a mod has one: take \"script\" out of a copy of its mod.json, convert that, "
                  "and put the two scripts together by hand")

@@ -742,6 +742,8 @@ def command_line(work):
     case("a library and a script", {**good, "mod.json": '{"id": "m", "library": "m", "script": "main.lua"}', "main.lua": "-- mine"}, {}, out, True, "script")
     case("a comma too much", {**good, "mod.json": '{"id": "m", "library": "m",}'}, {}, out, True, "mod.json")
     case("a setting that is a text", {**good, "mod.json": '{"id": "m", "library": "m", "settings": [{"key": "k", "default": "abc"}]}'}, {}, out, False, "nothing is known to be left")
+    case("only what was built", {"mod.json": '{"id": "m", "library": "bin/m.so"}', "bin/m.so": "x"}, {}, out, True, "the .c files are needed")
+    case("a script and a program", {"mod.json": '{"id": "m", "script": "main.lua"}', "main.lua": "", "tool.exe": "x"}, {}, out, False, "works as it is")
     case("C in a folder below, and what was built", {**good, "more/x.c": "int x;", "m.so": "x"}, {}, out, False, "more/x.c")
     if os.name != "nt" and os.geteuid():
         shut = case("(a folder to shut)", good, {"old.txt": "x"}, ("--out", "@/other"), False)
@@ -770,9 +772,9 @@ def comparison(work):
     replay("boot.yfmreplay", "boot"), replay("state.yfmreplay", "state")
     cases = [("the same", "shows log", "shows log", ("--replay", "boot.yfmreplay"), 0, "the same in ", "The mod showed in 20 of"),
              ("no effect", "", "", ("--replay", "boot.yfmreplay"), 0, "the mod showed in none"),
-             ("another from 700 on", "shows", "shows late", ("--replay", "boot.yfmreplay"), 1, "at frame 700", "the picture is another"),
+             ("another from 700 on", "shows", "shows late", ("--replay", "boot.yfmreplay"), 1, "at frame 700", "the picture is another", "showed a frame later"),
              ("no line in the log", "shows log", "shows", ("--replay", "boot.yfmreplay"), 1, "logged 1 lines more", "here"),
-             ("another memory", "shows", "shows memory", ("--replay", "boot.yfmreplay"), 1, "0x80000008"),
+             ("another memory", "shows", "shows memory", ("--replay", "boot.yfmreplay"), 1, "0x80000008", "is the same, 3 frames later too"),
              ("a script that ends", "shows", "shows ends", ("--replay", "boot.yfmreplay"), 1, "does not run any more", "main.lua:3: no"),
              ("a load that is forgotten", "shows", "shows loses", ("--replay", "boot.yfmreplay"), 1, "the picture is another"),
              ("a library for another game", "shows unbuilt", "shows", ("--replay", "boot.yfmreplay"), 1, "Is it built for this one?"),
