@@ -3075,14 +3075,17 @@ static int lean_triangle(GlVertex *t, const LeanEntry *e)
  * is not (the loops that average HD text and pack images, a burning card)
  * takes every register the GPU gives a thread, so that a phone's runs half
  * the threads it could. plain_programs are what is left for such a
- * primitive, with the same sums in the same order, so the picture is the
- * same: on a Mali-G52 3.0 cycles a pixel with all the threads, against 6.8
+ * primitive, with the same sums in the same order. The picture is the same
+ * but for rare roundings of 1 or 2 levels, where a color interpolated across
+ * the primitive falls on a whole number. On a Mali-G52 3.0 cycles a pixel with all the threads, against 6.8
  * and the branches with half of them (Arm's offline compiler, malioc).
  *
  * Opaque and semi-transparent (modes 0, 1 and 3), 4 and 8 bits are told
  * apart by flat words, so that a run is cut in few draws. The second program
  * (PLAIN_BANK) is the same for a primitive that samples a texture bank,
- * which can also fade. An anti-aliased triangle (flag 64) is `program`'s. */
+ * which can also fade. With anti-aliasing a polygon (flag 64) is `program`'s;
+ * a rectangle, which stands on whole pixels, is plain as without it. The
+ * models the GPU draws have a third, model_plain (gl_models.inc). */
 enum { DRAW_MAIN, DRAW_LEAN, DRAW_PLAIN, DRAW_BANK }; /* what draws a triangle */
 static GLuint plain_programs[2];                      /* DRAW_PLAIN's and DRAW_BANK's */
 static GLint up_picture_size[2], up_texel_back[2];
@@ -3402,8 +3405,9 @@ static int fetch_joinable(const Run *a, const Run *b)
  * of joinable runs, the runs from its first subtractive one to its last are
  * joined into one, drawn with fetch_program (`fetch`); the runs before and
  * after them stay as they are, drawn with `program`, so the picture's other
- * pixels are shaded as before. None is left subtractive. 0: the flush is
- * drawn as without the extension. */
+ * pixels are shaded as before. None is left subtractive but a model the GPU
+ * draws, which has a program and a blend of its own (model_run_draw). 0: the
+ * flush is drawn as without the extension. */
 static int fetch_join(void)
 {
     size_t i, j, k, count = 0, subtractive[WIDE_TARGETS + 1] = {0}, most = 0;
@@ -3417,6 +3421,12 @@ static int fetch_join(void)
     }
     for (i = 0; i < run_count; i = j) {
         size_t first_sub = run_count, last_sub = 0;
+        if (runs[i].model) { /* model_run_draw's, subtractive or not */
+            runs[count] = runs[i];
+            runs[count++].fetch = 0;
+            j = i + 1;
+            continue;
+        }
         for (j = i + 1; j < run_count && fetch_joinable(&runs[j - 1], &runs[j]); j++) {}
         for (k = i; k < j; k++) {
             if (!runs[k].subtractive) continue;

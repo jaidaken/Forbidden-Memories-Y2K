@@ -1011,6 +1011,10 @@ def write_sdk(build, target="i386"):
     # ptr32_stores.py: the IR pass build_mod.py runs on aarch64 units.
     for name in ("build_mod.py", "build_process.py", "ptr32_stores.py"):
         copy_if_changed(f"tools/pc/{name}", f"{sdk}/tools/{name}")
+    # mod_to_lua.py: a C mod into a script mod, with what a script can reach of the game.
+    for path in ("tools/pc/mod_to_lua.py", "tools/pc/mod_to_lua_c.py", "tools/pc/mod_to_lua_flow.py", "tools/pc/mod_to_lua_check.py", "tools/pc/mod_compare.py",
+                 "src/pc/mods/script_functions.inc"):
+        copy_if_changed(path, f"{sdk}/tools/{os.path.basename(path)}")
     # What else a mod author needs beside the headers: the texture pack tools
     # (the standard library only; upscale_pack.py also wants Pillow and
     # Upscayl, which it asks for), the example mods, and the notes that
