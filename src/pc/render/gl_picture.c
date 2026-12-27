@@ -2274,6 +2274,8 @@ static int wide_target(void)
 
 /* The batch, as SoftGpu_Gp0 reads it: the same commands, the same cuts. */
 #include "gl_mesh.inc"
+static const char *plain_fragment_source; /* below, with plain_programs */
+static int plain_wanted(void);
 #include "gl_models.inc"
 
 static void gp0(const uint32_t *words, size_t count)
@@ -3118,6 +3120,9 @@ static const char *plain_fragment_source =
     "noperspective in vec3 rgb;\n"
     "uniform vec2 texel_back;\n" /* `back`: the scale, and (scale - 1) / scale */
     "flat in uvec4 what;\n"
+    "#ifdef PLAIN_WINDOW\n"   /* a model's polygon (gl_models.inc): mask x, y, offset x, y, a byte each */
+    "flat in uint window;\n"
+    "#endif\n"
     "out vec4 fragment;\n"
     "void main() {\n"
     "    vec3 c = floor(rgb + 1.0 / 256.0);\n"
@@ -3126,6 +3131,9 @@ static const char *plain_fragment_source =
     "    st += 1.0 / 256.0;\n"
     "    ivec2 at = clamp(ivec2(floor(st)), ivec2(int(what.z & 255u), int((what.z >> 8) & 255u)),\n"
     "                     ivec2(int((what.z >> 16) & 255u), int(what.z >> 24)));\n"
+    "#ifdef PLAIN_WINDOW\n"
+    "    at = (at & ~ivec2(int(window & 255u), int((window >> 8) & 255u))) | ivec2(int((window >> 16) & 255u), int(window >> 24));\n"
+    "#endif\n"
     "    uint bit = (what.x & 65535u) + uint(at.x) * (what.w & 31u);\n"
     "    uint w = WORD((bit >> 4) & 1023u, (what.x >> 16) + uint(at.y));\n"
     "    uint word = WORD(((what.y & 65535u) + ((w >> (bit & 15u)) & ((what.w >> 8) & 255u))) & 1023u, what.y >> 16);\n"
