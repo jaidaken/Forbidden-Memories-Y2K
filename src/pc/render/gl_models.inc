@@ -632,7 +632,8 @@ static void model_check_row(int row)
 
 /* The sample's first triangle drawn by `p` into the 16 x 16 target bound,
  * from a bank of the one colour `texel` lit by `light`: whether the pixel in
- * its middle is another than the console's. */
+ * its middle is another than the console's. Its texels are of 4 bits, which
+ * both programs read; any of the bank's points into the palette, inside it. */
 static int model_try_pixel(const ModelProgram *p, const GlModelMesh *g, int texel, uint32_t light)
 {
     uint8_t pixel[4] = {0};
