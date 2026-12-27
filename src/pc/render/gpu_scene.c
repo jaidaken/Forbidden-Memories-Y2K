@@ -38,6 +38,7 @@ static struct {
     uint32_t frame;
     int count, leaves, tests;
     uint32_t tag[EACH_FRAME];
+    int behind[EACH_FRAME];
 } now;
 static int picture = GPU_SCENE_SOFTWARE;
 
@@ -65,7 +66,8 @@ int ModelService_LoadScene(int owner, const void *bytes, uint32_t size, char *wh
         else own += slots[i].owner == owner, all += slots[i].scene->bytes;
     }
     if (owner < 0 || !bytes || slot < 0 || own >= MODEL_SERVICE_SCENES_EACH) {
-        say_why(why, why_size, slot < 0 ? "the mods have 16 .glb files loaded already" : "a mod has 8 .glb files at once");
+        say_why(why, why_size, owner < 0 ? "no such owner (ModelService_Owner)" : !bytes ? "no file was given"
+                               : slot < 0 ? "the mods have 16 .glb files loaded already" : "a mod has 8 .glb files at once");
         return 0;
     }
     if (!(scene = Glb_Read(AT(bytes, size), size, text, sizeof(text)))) { /* a mod's memory may be the guest's */
@@ -121,7 +123,7 @@ int ModelService_SceneShown(char *why, int why_size)
 {
     static const char *const reasons[] = {
         "the picture is not drawn with OpenGL", "Internal resolution is 1x", "Video > 3D models on the GPU is off",
-        "this graphics driver could not draw it (the log says why)", ""};
+        "it could not be drawn at this resolution, or by this graphics driver (the log says why)", ""};
     say_why(why, why_size, reasons[picture]);
     return picture == GPU_SCENE_SHOWN;
 }
@@ -195,9 +197,11 @@ int GpuScene_Place(int owner, int handle, uint32_t frame, const void *at, uint32
     p->light = pose.light != 0;
     p->apart = pose.view != MODEL_VIEW_FIELD;
     p->over = pose.over != 0 || p->apart;
-    p->behind = pose.behind != 0 || p->apart;
+    p->behind = pose.behind != 0 && !p->apart;
+    if (p->apart || pose.depth >= 0 || pose.table != MODEL_TABLE_SCENE) p->has_sky = 0; /* it would cover what is farther than the scene */
     if (!p->over && !now.leaves) now.leaves = now.count + 1;
-    now.tests |= !p->behind;
+    now.tests |= !p->behind && !p->apart;
+    now.behind[now.count] = p->behind;
     now.tag[now.count++] = tag;
     return 1;
 }
@@ -227,11 +231,11 @@ uint32_t GpuScene_Finish(uint32_t cursor, uint32_t room, uint32_t frame, uint32_
     uint32_t left, entry;
     int i;
     new_frame(frame & LINK_MASK);
-    if (!now.count || !tags || room < (EACH_FRAME + 2) * PACKET_BYTES) return 0;
+    if (!now.count || !tags || room < (EACH_FRAME + 3) * PACKET_BYTES) return 0;
     /* The end first, so that there always is one. */
     put(&cursor, &room, face, GPU_SCENE_END, 0);
     if (now.leaves) put(&cursor, &room, field, GPU_SCENE_LEAVE, (uint32_t)now.leaves - 1);
-    left = room - (uint32_t)now.count * PACKET_BYTES;
+    left = room - (uint32_t)(now.count + 1) * PACKET_BYTES;
     if (now.tests) {
         /* What else is in the scene's table has its entry for a depth: cards are sorted at a sixteenth of their distance, and so
          * is a model's whole run (model_service.c, sort). The farthest entry is not among them: the shadows, which lie on the
@@ -241,8 +245,12 @@ uint32_t GpuScene_Finish(uint32_t cursor, uint32_t room, uint32_t frame, uint32_
             if ((word_at(tags + entry * 4) & LINK_MASK) != empty) put(&cursor, &left, scene + entry * 4, GPU_SCENE_DEPTH, entry);
         }
     }
-    room = (uint32_t)now.count * PACKET_BYTES;
-    for (i = now.count - 1; i >= 0; i--) put(&cursor, &room, now.tag[i], GPU_SCENE_DRAW, (uint32_t)i);
+    room = (uint32_t)(now.count + 1) * PACKET_BYTES;
+    /* The last put is the first drawn: the backdrops, then the others, each in the order they were asked for. */
+    for (i = now.count - 1; i >= 0; i--) if (!now.behind[i]) put(&cursor, &room, now.tag[i], GPU_SCENE_DRAW, (uint32_t)i);
+    for (i = now.count - 1; i >= 0; i--) if (now.behind[i]) put(&cursor, &room, now.tag[i], GPU_SCENE_DRAW, (uint32_t)i);
+    /* The field ends where the 3D scene's table begins, wherever the scene that stands for it is drawn. */
+    if (now.leaves) put(&cursor, &room, scene + (count - 1) * 4, GPU_SCENE_LEFT, 0);
     now.count = now.leaves = now.tests = 0;
     return cursor - from;
 }

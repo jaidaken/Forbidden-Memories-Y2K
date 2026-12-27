@@ -92,6 +92,8 @@ static void pose_of(ScenePose *pose) /* as ModelService_ScenePose */
     pose->tint = 0x808080;
     pose->light = 1;
     pose->sky = pose->horizon = pose->edge = -1;
+    pose->table = MODEL_TABLE_SCENE;
+    pose->depth = MODEL_OWN_DEPTH;
 }
 
 int main(void)
@@ -137,9 +139,10 @@ int main(void)
     pose.x = 5, pose.yaw = 1024, pose.scale = 8192, pose.tint = 0x8080FF;
     CHECK(!place(4, handles[0], 7, &pose) && place(3, handles[0], 7, &pose));
     bytes = finish(7, all);
-    CHECK(bytes == 16 * 5); /* leave, draw, two entries, the end */
+    CHECK(bytes == 16 * 6); /* leave, left, draw, two entries, the end */
     CHECK(marker(&m.field[63], 7) == ((uint32_t)GPU_SCENE_LEAVE << 16 | 0) && behind(&m.field[63]) == &m.field[62]);
-    CHECK(marker(&m.scene[4095], 7) == ((uint32_t)GPU_SCENE_DRAW << 16 | 0) && behind(&m.scene[4095]) == &m.game[2]);
+    CHECK(marker(&m.scene[4095], 7) == (uint32_t)GPU_SCENE_LEFT << 16);
+    CHECK(behind(&m.scene[4095])[2] == (uint32_t)GPU_SCENE_DRAW << 16 && linked(*behind(&m.scene[4095]) & LINK) == &m.game[2]);
     CHECK(marker(&m.scene[40], 7) == ((uint32_t)GPU_SCENE_DEPTH << 16 | 40) && behind(&m.scene[40]) == &m.game[6]);
     CHECK(marker(&m.scene[0], 7) == ((uint32_t)GPU_SCENE_DEPTH << 16 | 0) && behind(&m.scene[0]) == &m.game[8]);
     CHECK(marker(&m.face[63], 7) == (uint32_t)GPU_SCENE_END << 16 && behind(&m.face[63]) == &m.game[10]);
@@ -175,16 +178,27 @@ int main(void)
     place(3, handles[0], 9, &pose);
     pose.over = 0, pose.behind = 1, pose.edge = 0, pose.sky = 0xFF0000, pose.fade = 51;
     place(3, handles[1], 9, &pose);
-    CHECK(finish(9, all) == 16 * 6);
+    CHECK(finish(9, all) == 16 * 7);
     CHECK(marker(&m.field[63], 9) == ((uint32_t)GPU_SCENE_LEAVE << 16 | 1));
-    CHECK(marker(&m.scene[4095], 9) == (uint32_t)GPU_SCENE_DRAW << 16);
-    CHECK(behind(&m.scene[4095])[2] == ((uint32_t)GPU_SCENE_DRAW << 16 | 1));
+    CHECK(marker(&m.scene[4095], 9) == (uint32_t)GPU_SCENE_LEFT << 16);
+    CHECK(behind(&m.scene[4095])[2] == ((uint32_t)GPU_SCENE_DRAW << 16 | 1)); /* the backdrop first */
+    CHECK(linked(*behind(&m.scene[4095]) & LINK)[2] == (uint32_t)GPU_SCENE_DRAW << 16);
     data[0] = (uint32_t)GPU_SCENE_DRAW << 16 | 1, data[1] = 9;
     made = GpuScene_Pose(data);
     CHECK(made && made->has_sky && made->sky[0] == 1 && made->horizon[0] == 1 && made->edge == 0 && made->behind && made->fade > 0.79f && made->fade < 0.81f);
     frame_begins();
     place(3, handles[1], 10, &pose);
-    CHECK(finish(10, all) == 16 * 3 && !marker(&m.scene[40], 10)); /* nothing is hidden by it: no depths */
+    CHECK(finish(10, all) == 16 * 4 && !marker(&m.scene[40], 10)); /* nothing is hidden by it: no depths */
+    /* At an entry of its own: the field ends where it did, and there is no sky to cover what is farther. */
+    pose_of(&pose);
+    pose.depth = 20, pose.sky = 5;
+    frame_begins();
+    GpuScene_Place(3, handles[1], 13, &pose, 256, 256, 256, 0, address(&m.scene[20]));
+    CHECK(finish(13, all) == 16 * 6 && marker(&m.scene[4095], 13) == (uint32_t)GPU_SCENE_LEFT << 16 && behind(&m.scene[4095]) == &m.game[2]);
+    CHECK(marker(&m.scene[20], 13) == (uint32_t)GPU_SCENE_DRAW << 16);
+    data[0] = (uint32_t)GPU_SCENE_DRAW << 16, data[1] = 13;
+    CHECK((made = GpuScene_Pose(data)) != NULL && !made->has_sky);
+    CHECK(!ModelService_LoadScene(-1, "g", 1, why, sizeof(why)) && strstr(why, "owner") && !ModelService_LoadScene(3, NULL, 0, why, sizeof(why)) && strstr(why, "no file"));
     pose_of(&pose);
     pose.view = MODEL_VIEW_SCREEN;
     frame_begins();
@@ -205,8 +219,8 @@ int main(void)
     CHECK(!finish(12, 100) && !memcmp(before, &m, sizeof(m)));
     /* Room for some: the scenes, the end, and the nearer entries go without. */
     for (i = 0; i < 100; i++) sort(&m.scene[1000 + i], &m.game[12 + i % 40]);
-    CHECK(finish(12, 200) <= 200);
-    CHECK(marker(&m.face[63], 12) == (uint32_t)GPU_SCENE_END << 16 && GPU_SCENE_KIND(marker(&m.scene[4095], 12)) == GPU_SCENE_DRAW);
+    CHECK(finish(12, 220) <= 220);
+    CHECK(marker(&m.face[63], 12) == (uint32_t)GPU_SCENE_END << 16 && GPU_SCENE_KIND(marker(&m.scene[4095], 12)) == GPU_SCENE_LEFT);
     CHECK(marker(&m.scene[1099], 12) && !marker(&m.scene[1000], 12));
 
     GpuScene_FreeOwner(3);

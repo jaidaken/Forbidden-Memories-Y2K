@@ -237,9 +237,9 @@ typedef struct {
     uint32_t tint;  /* 0xRRGGBB, 0x808080 as it is */
     int fade;       /* 0 whole to 255 gone */
     int over;       /* 0: in the place of the duel's field, and drawn only while that is; 1: the game's stays under it */
-    int behind;     /* 1: all of the game's lies over it, as over its own field; 0: what is farther than a part of it is hidden by that */
+    int behind;     /* 1: a backdrop, which hides nothing: all of the game's and every other scene lie over it; 0: what is farther than a part of it is hidden by that */
     int light;      /* 1: light from above; 0: the colours as they are in the file */
-    int sky, horizon; /* what is behind it, above and at the horizon, 0xRRGGBB; -1: what the game has there */
+    int sky, horizon; /* what is behind it, above and at the horizon, 0xRRGGBB; -1: what the game has there. Not with a table or depth of its own */
     int edge;       /* how much of its reach from its middle fades into the horizon, percent; -1: a quarter if it is wide and flat, else 0 */
     int table, depth; /* the entry of a table it is drawn at, or MODEL_OWN_DEPTH: before all of the 3D scene, or in front of it for MODEL_VIEW_SCREEN */
     int spare[4];   /* 0 */

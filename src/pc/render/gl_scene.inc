@@ -18,6 +18,9 @@
 #define SCENE_LAYERS 0x400u /* ...but not from here on: the game's flat pictures are at 0x800 or so (display_object_system.c), as the cards seen from
                              * above and the cursor. They are the game's to be seen, and lie over the scene */
 #define SCENE_MARKS 16      /* drawn in one flush: past them it is flushed */
+/* The largest depth buffer, in MB. It is as large as the picture, which is all of VRAM: at 4x 32 MB, times the samples of
+ * anti-aliasing, and at 8x 128. A phone may end a game that takes too much, and give no error first. */
+#define SCENE_DEPTH_MOST (es ? 64 : 512)
 #define SCENE_GROUND (-1)   /* Run.depth: the ground's; above 0 an entry's, + 1 */
 
 typedef struct GlScene {
@@ -45,6 +48,7 @@ static struct {
     int w, h, made; /* framebuffers_made then: a name may be another framebuffer's by now */
     int live;       /* it has the depths of a scene of this list... */
     int clip[4];    /* ...and was cleared for them here, in words */
+    int backdrop;   /* what is in it is a backdrop's, which hides nothing */
 } scene_depths[WIDE_TARGETS + 1]; /* the picture's, then each widescreen target's */
 static SceneMark scene_marks[SCENE_MARKS];
 static int scene_mark_count;
@@ -176,6 +180,16 @@ static GLuint scene_link(const char *vertex, const char *fragment, const char *d
     return 0;
 }
 
+static void scene_programs_drop(void)
+{
+    int i;
+    for (i = 0; i < 2; i++) if (scene_programs[i].name) gl_DeleteProgram(scene_programs[i].name);
+    if (scene_sky) gl_DeleteProgram(scene_sky);
+    if (scene_white) glDeleteTextures(1, &scene_white);
+    memset(scene_programs, 0, sizeof(scene_programs));
+    scene_sky = scene_white = 0;
+}
+
 static int scene_programs_ready(void)
 {
     static const unsigned char white[4] = {255, 255, 255, 255};
@@ -294,15 +308,22 @@ static int scene_depth(int target)
     const int at = target + 1, smooth = (target < 0 ? picture_ms_fbo : wide[target].ms_fbo) ? samples : 0;
     const int w = target < 0 ? SOFT_GPU_WIDTH * scale : wide[target].width, h = target < 0 ? SOFT_GPU_HEIGHT * scale : wide[target].height;
     const GLuint fbo = target_draw(target);
+    const int megabytes = (int)((size_t)w * (size_t)h / 1024 * (size_t)(smooth ? smooth : 1) * 4 / 1024);
+    const int halved = megabytes > SCENE_DEPTH_MOST; /* 16 bits: half a unit at a card's distance, which is enough for what stands on the field */
+    const GLenum kind = halved ? GL_DEPTH_COMPONENT16 : GL_DEPTH_COMPONENT24;
     int ok;
     if (scene_depths[at].depth && scene_depths[at].fbo == fbo && scene_depths[at].w == w && scene_depths[at].h == h &&
         scene_depths[at].made == framebuffers_made) return 1;
     scene_depth_drop(at);
+    if (halved && megabytes / 2 > SCENE_DEPTH_MOST) {
+        LOG(LOG_FRAMES, "mods' scenes: a depth buffer would take %d MB, and %d is the most here", megabytes / 2, SCENE_DEPTH_MOST);
+        return 0;
+    }
     models_quiet();
     gl_GenRenderbuffers(1, &scene_depths[at].depth);
     gl_BindRenderbuffer(GL_RENDERBUFFER, scene_depths[at].depth);
-    if (smooth) gl_RenderbufferStorageMultisample(GL_RENDERBUFFER, smooth, GL_DEPTH_COMPONENT24, w, h);
-    else scene_storage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
+    if (smooth) gl_RenderbufferStorageMultisample(GL_RENDERBUFFER, smooth, kind, w, h);
+    else scene_storage(GL_RENDERBUFFER, kind, w, h);
     gl_BindRenderbuffer(GL_RENDERBUFFER, 0);
     ok = glGetError() == GL_NO_ERROR;
     gl_BindFramebuffer(GL_FRAMEBUFFER, fbo);
@@ -312,7 +333,8 @@ static int scene_depth(int target)
     }
     if (!ok) gl_FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
     gl_BindFramebuffer(GL_FRAMEBUFFER, 0);
-    LOG(LOG_FRAMES, "mods' scenes: a depth buffer of %dx%d, %d samples: %s", w, h, smooth, ok ? "made" : "NO ROOM");
+    LOG(LOG_FRAMES, "mods' scenes: a depth buffer of %dx%d, %d samples, %d bits, %d MB: %s", w, h, smooth, halved ? 16 : 24,
+        halved ? megabytes / 2 : megabytes, ok ? "made" : "NO ROOM");
     if (!ok) {
         scene_depth_drop(at);
         return 0;
@@ -333,6 +355,7 @@ static int scene_ready(const GpuScenePose *p, int target)
     if (!s || scale < 2 || scene_refused || !vertex_array || !Settings_Get(SET_GPU_MODELS)) return 0;
     if (!scene_programs_ready()) {
         gl_UseProgram(program);
+        scene_programs_drop();
         glBindTexture(GL_TEXTURE_2D, vram_texture);
         scene_refuse("the shaders did not build");
         return 0;
@@ -341,7 +364,7 @@ static int scene_ready(const GpuScenePose *p, int target)
     glBindTexture(GL_TEXTURE_2D, vram_texture);
     g = &gl_scenes[p->slot];
     if (g->generation != generation && !scene_upload(g, s, generation)) scene_refuse("one could not be put in the graphics memory");
-    else if (!g->failed && (!scene_depth(-1) || (target >= 0 && !scene_depth(target)))) scene_refuse("no room for a depth buffer at this resolution");
+    else if (!g->failed && (!scene_depth(-1) || (target >= 0 && !scene_depth(target)))) scene_refuse("no room for the depth buffer at this internal resolution and anti-aliasing");
     return !g->failed && !scene_refused;
 }
 
@@ -378,11 +401,7 @@ static void scene_draw(const uint32_t *data)
     const GpuScenePose *p = GpuScene_Pose(data);
     unsigned generation;
     SceneMark *m;
-    if (!p || !scene_ready(p, target)) {
-        scene_left.on = 0;
-        return;
-    }
-    scene_leave_out();
+    if (!p || !scene_ready(p, target)) return;
     if (scene_mark_count == SCENE_MARKS) flush_runs();
     m = &scene_marks[scene_mark_count++];
     m->pose = *p;
@@ -396,8 +415,9 @@ static void scene_draw(const uint32_t *data)
         state.clip_x2 -= 2 * wide[target].margin;
         wide[target].drawn++;
     }
-    scene_now = scene_on = 0;
-    if (!p->behind) {
+    if (p->apart) {
+        scene_now = scene_on = 0;
+    } else if (!p->behind) { /* a backdrop leaves another's depths as they are */
         scene_on = 1;
         scene_now = SCENE_GROUND;
         scene_ground = scene_mark_count - 1;
@@ -421,6 +441,7 @@ static void scene_marker(const uint32_t *data)
         scene_left.flushes = stats.flushes;
         break;
     }
+    case GPU_SCENE_LEFT: scene_leave_out(); break;
     case GPU_SCENE_DRAW: scene_draw(data); break;
     case GPU_SCENE_DEPTH: if (scene_on) scene_now = value < SCENE_LAYERS ? (int)value + 1 : 0; break;
     case GPU_SCENE_END:
@@ -464,6 +485,7 @@ static void scene_bound(size_t from, int origin_x, int origin_y)
     if (wanted[2] < 0) return; /* no scene here */
     if (scene_depths[target + 1].live && wanted[0] >= clip[0] && wanted[1] >= clip[1] && wanted[2] <= clip[2] && wanted[3] <= clip[3]) return;
     memcpy(clip, wanted, sizeof(wanted));
+    scene_depths[target + 1].backdrop = 0;
     if (scene_invalidate) scene_invalidate(GL_FRAMEBUFFER, 1, scene_depth_only);
     scissor_words(clip[0], clip[1], clip[2], clip[3], origin_x, origin_y);
     glClear(GL_DEPTH_BUFFER_BIT);
@@ -637,7 +659,9 @@ static void scene_run_draw(const Run *run)
         gl_Uniform1f(scene_sky_fade, p->fade);
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
-    if (p->apart) glClear(GL_DEPTH_BUFFER_BIT); /* inside the scissor: another camera's depths are no measure for it */
+    /* Inside the scissor: another camera's depths are no measure for it, and a backdrop's hide nothing. */
+    if (p->apart || scene_depths[run->wide + 1].backdrop) glClear(GL_DEPTH_BUFFER_BIT);
+    scene_depths[run->wide + 1].backdrop = p->behind;
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
     glFrontFace(GL_CW); /* the picture is upside down to OpenGL */
@@ -712,7 +736,5 @@ static void scene_delete(void)
     int i;
     for (i = 0; i < GPU_SCENE_SLOTS; i++) scene_drop(&gl_scenes[i]);
     for (i = 0; i <= WIDE_TARGETS; i++) scene_depth_drop(i);
-    for (i = 0; i < 2; i++) if (scene_programs[i].name) gl_DeleteProgram(scene_programs[i].name);
-    if (scene_sky) gl_DeleteProgram(scene_sky);
-    if (scene_white) glDeleteTextures(1, &scene_white);
+    scene_programs_drop();
 }

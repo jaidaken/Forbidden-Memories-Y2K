@@ -1648,8 +1648,8 @@ static int field_appearing(void)
 int ModelService_DrawScene(int owner, int handle, const ScenePose *pose)
 {
     GsOT *table;
-    int entered, drawn, at, field, last;
-    if (!pose || !(table = table_of(pose->table)) || !(entered = enter_to_sort(owner, pose->view))) {
+    int entered, drawn, at, field, last, backdrop = pose && pose->behind && pose->view == MODEL_VIEW_FIELD; /* that has one place */
+    if (!pose || !(table = table_of(backdrop ? MODEL_TABLE_SCENE : pose->table)) || !(entered = enter_to_sort(owner, pose->view))) {
         return 0;
     }
     field = field_shown();
@@ -1658,7 +1658,7 @@ int ModelService_DrawScene(int owner, int handle, const ScenePose *pose)
         return 0;
     }
     last = (1 << table->length) - 1;
-    at = pose->depth >= 0 ? within(pose->depth, 0, last) : pose->view == MODEL_VIEW_FIELD ? last : 0;
+    at = pose->depth >= 0 && !backdrop ? within(pose->depth, 0, last) : pose->view == MODEL_VIEW_FIELD ? last : 0;
     field = field && pose->view == MODEL_VIEW_FIELD;
     GsSetLsMatrix(&gGraphics_LightSourceMatrix);
     drawn = GpuScene_Place(owner, handle, gGraphics_dwSyncedFrameCount, pose, field ? field_light(0) : 256, field ? field_light(1) : 256,

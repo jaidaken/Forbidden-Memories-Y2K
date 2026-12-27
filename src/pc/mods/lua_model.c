@@ -502,6 +502,8 @@ static void scene_pose_at(lua_State *L, int index, ScenePose *pose)
             lua_pop(L, 2);
         }
     }
+    if ((pose->behind || pose->sky >= 0) && (pose->view != MODEL_VIEW_FIELD || pose->table != MODEL_TABLE_SCENE || pose->depth != MODEL_OWN_DEPTH))
+        luaL_error(L, "\"sky\" and \"behind\" are for a scene in its own place, before all of the 3D scene: not with \"table\", \"depth\" or view = \"screen\"");
 }
 
 /* yfm.model.draw(a .glb file's number[, where]): whether it has its place in this frame. */

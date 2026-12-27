@@ -1304,6 +1304,9 @@ static void own_scenes(void)
     EXPECT(ModelService_DrawScene(A, 81, &pose) && asked.tag == (u32)(uintptr_t)&face_tags[5]);
     pose.depth = 5000;
     EXPECT(ModelService_DrawScene(A, 81, &pose) && asked.tag == (u32)(uintptr_t)&face_tags[63]);
+    pose.behind = 1; /* a backdrop has one place */
+    EXPECT(ModelService_DrawScene(A, 81, &pose) && asked.tag == (u32)(uintptr_t)&scene_tags[(1 << 14) - 1]);
+    pose.behind = 0;
     pose.table = 9;
     EXPECT(!ModelService_DrawScene(A, 81, &pose));
     ModelService_ScenePose(&pose);

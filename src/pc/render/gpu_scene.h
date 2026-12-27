@@ -34,7 +34,7 @@ void GpuScene_FreeOwner(int owner);
  * in its frame, or a depth; and the frame. */
 #define GPU_SCENE_MARK 0x00D30002u
 #define GPU_SCENE_MARK_WORDS 2
-enum { GPU_SCENE_LEAVE = 1, GPU_SCENE_DRAW, GPU_SCENE_DEPTH, GPU_SCENE_END };
+enum { GPU_SCENE_LEAVE = 1, GPU_SCENE_LEFT, GPU_SCENE_DRAW, GPU_SCENE_DEPTH, GPU_SCENE_END };
 #define GPU_SCENE_KIND(word) ((word) >> 16 & 15u)
 #define GPU_SCENE_VALUE(word) ((word) & 0xffffu)
 static inline size_t GpuScene_DataWords(uint32_t word) { return word == GPU_SCENE_MARK ? GPU_SCENE_MARK_WORDS : 0; }
@@ -51,8 +51,9 @@ typedef struct GpuScenePose {
     float color[3], fade; /* the tint and the field's light; 1 whole to 0 gone */
     float sky[3], horizon[3];
     float edge;           /* the share of its reach that fades, 0 none */
-    int has_sky, light, over, behind;
-    int apart;            /* another camera than the field's: it has the depth buffer for itself */
+    int has_sky, light, over;
+    int behind;           /* a backdrop: it hides nothing, of the game's or of another scene */
+    int apart;            /* another camera than the field's: it has the depth buffer for itself, and nothing is tested after it */
 } GpuScenePose;
 /* The pose of a marker's data, or NULL when it is gone since (a marker in a loaded state). */
 const GpuScenePose *GpuScene_Pose(const uint32_t data[GPU_SCENE_MARK_WORDS]);

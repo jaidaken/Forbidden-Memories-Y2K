@@ -1015,14 +1015,17 @@ static void scenes(void)
     assert(scene_size == sizeof(large) - 1);
     assert(!scene_posed.over && !scene_posed.behind && scene_posed.light == 1 && scene_posed.sky == -1 && scene_posed.horizon == -1 && scene_posed.edge == -1);
     assert(scene_posed.scale == 4096 && scene_posed.height == 4096 && scene_posed.tint == 0x808080 && scene_posed.depth == MODEL_OWN_DEPTH && !scene_posed.view);
-    in_frame("local u = M.load('umi.glb') M.draw(u, {x = 1, y = -2, z = 3, yaw = 5000, scale = 9, height = 8, tint = 0x010203, fade = 7, over = true, behind = true, light = false,\n"
-             " sky = {0x112233, 0x445566}, edge = 40, table = 'face', depth = 6, view = 'screen'})\n"
+    in_frame("local u = M.load('umi.glb') M.draw(u, {x = 1, y = -2, z = 3, yaw = 5000, scale = 9, height = 8, tint = 0x010203, fade = 7, over = true, light = false,\n"
+             " edge = 40, table = 'face', depth = 6, view = 'screen'})\n"
+             "for i, w in ipairs{{table = 'face'}, {depth = 6}, {view = 'screen'}} do w.behind = true assert(no(M.draw, u, w):find('its own place')) w.behind, w.sky = nil, 5 no(M.draw, u, w) end\n"
              "for i, w in ipairs{{blend = 'add'}, {stand = true}, {nearer = 1}, {leave_out = true}, {sky = 'blue'}, {sky = {}}, {sky = {1}}, {sky = {1, -1}}, {edge = 101}, {edge = 0/0},\n"
              " {scale = 65536}, {x = 1/0}, {1}, 5} do no(M.draw, u, w) end assert(no(M.draw, u, {stand = true}):find('no \"stand\"'))");
     assert(scene_posed.x == 1 && scene_posed.y == -2 && scene_posed.z == 3 && scene_posed.yaw == 904 && scene_posed.scale == 9 && scene_posed.height == 8);
-    assert(scene_posed.tint == 0x010203 && scene_posed.fade == 7 && scene_posed.over && scene_posed.behind && !scene_posed.light);
-    assert(scene_posed.sky == 0x112233 && scene_posed.horizon == 0x445566 && scene_posed.edge == 40 && scene_posed.table == MODEL_TABLE_FACE && scene_posed.depth == 6);
+    assert(scene_posed.tint == 0x010203 && scene_posed.fade == 7 && scene_posed.over && !scene_posed.behind && !scene_posed.light);
+    assert(scene_posed.sky == -1 && scene_posed.edge == 40 && scene_posed.table == MODEL_TABLE_FACE && scene_posed.depth == 6);
     assert(scene_posed.view == MODEL_VIEW_SCREEN);
+    in_frame("M.draw(M.load('umi.glb'), {sky = {0x112233, 0x445566}, behind = true})");
+    assert(scene_posed.behind && scene_posed.sky == 0x112233 && scene_posed.horizon == 0x445566);
     not_shown = no_frame = 1;
     in_frame("local u = M.load('umi.glb') local s, why = M.shown() assert(s == false and why:find('1x') and M.draw(u) == false)");
     not_shown = no_frame = 0;
