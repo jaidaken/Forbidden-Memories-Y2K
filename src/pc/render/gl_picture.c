@@ -3386,8 +3386,9 @@ static int fetch_joinable(const Run *a, const Run *b)
  * of joinable runs, the runs from its first subtractive one to its last are
  * joined into one, drawn with fetch_program (`fetch`); the runs before and
  * after them stay as they are, drawn with `program`, so the picture's other
- * pixels are shaded as before. None is left subtractive. 0: the flush is
- * drawn as without the extension. */
+ * pixels are shaded as before. None is left subtractive but a model the GPU
+ * draws, which has a program and a blend of its own (model_run_draw). 0: the
+ * flush is drawn as without the extension. */
 static int fetch_join(void)
 {
     size_t i, j, k, count = 0, subtractive[WIDE_TARGETS + 1] = {0}, most = 0;
@@ -3401,6 +3402,12 @@ static int fetch_join(void)
     }
     for (i = 0; i < run_count; i = j) {
         size_t first_sub = run_count, last_sub = 0;
+        if (runs[i].model) { /* model_run_draw's, subtractive or not */
+            runs[count] = runs[i];
+            runs[count++].fetch = 0;
+            j = i + 1;
+            continue;
+        }
         for (j = i + 1; j < run_count && fetch_joinable(&runs[j - 1], &runs[j]); j++) {}
         for (k = i; k < j; k++) {
             if (!runs[k].subtractive) continue;
