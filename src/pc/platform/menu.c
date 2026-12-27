@@ -137,14 +137,16 @@ static int item_locked(const Item *item)
     return item->setting >= 0 && Settings_Overridden(item->setting);
 }
 
+static int look_holds(const Item *item);
+
 static int item_off(const Item *item)
 {
-    return (item->flags & ITEM_DISABLED) || item_locked(item);
+    return (item->flags & ITEM_DISABLED) || item_locked(item) || look_holds(item);
 }
 
 static const char *item_shortcut(const Item *item)
 {
-    return item_locked(item) ? "set by the replay" : item->shortcut;
+    return item_locked(item) ? "set by the replay" : look_holds(item) ? "set by Original console look" : item->shortcut;
 }
 
 enum { MENU_FILE, MENU_VIDEO, MENU_AUDIO, MENU_GAME, MENU_VIEW, MENU_DEBUG, MENU_HELP, MENU_COUNT };
@@ -161,9 +163,9 @@ enum { SUB_SCALE, SUB_MENU_SIZE, SUB_SPEED, SUB_FPS, SUB_CHEATS, SUB_TRACE, SUB_
 #endif
 #define RESOLUTION_8X_HINT "needs a strong graphics card"
 #ifdef __ANDROID__
-#define VIDEO_ITEMS 17 /* with Screen rotation */
+#define VIDEO_ITEMS 18 /* with Screen rotation */
 #else
-#define VIDEO_ITEMS 16
+#define VIDEO_ITEMS 17
 #endif
 /* Replays (notes/replays.md): File > Play replay... and Stop replay, Game > Record replay and Record replay from
  * boot..., File > Replay (the replay remote's rows), and File > My replays on Android (the app's own
@@ -202,6 +204,7 @@ static Menu menus[MENU_COUNT] = {
 #endif
               {"Scaling", 0, ITEM_SUBMENU, 0, -1, SUB_SCALING, ITEM_GROUP_BREAK},
               {"Aspect Ratio", 0, ITEM_SUBMENU, 0, -1, SUB_ASPECT},
+              {"Original console look", "console resolution and drawing", ITEM_CHECK, 0, SET_ORIGINAL_LOOK},
               {"Resolution", 0, ITEM_SUBMENU, 0, -1, SUB_RESOLUTION},
               {"HD text", 0, ITEM_CHECK, MENU_ITEM_HD_TEXT, SET_HD_TEXT},
               {"Fast HD pack drawing", 0, ITEM_SUBMENU, MENU_ITEM_HD_FAST, -1, SUB_HD_FAST},
@@ -407,6 +410,19 @@ static Menu submenus[SUB_COUNT] = {
      * File menu opens (update_my_replays); the value is the row's place in that list. */
     {"My replays", {{"No replays yet", 0, ITEM_ACTION, ACT_MY_REPLAY, -1, 0, ITEM_DISABLED}}, 1},
 };
+
+/* Whether Video > Original console look gives the item its value (Settings_LookHolds), or every row of its submenu:
+ * dimmed with that as the reason, the player's own value kept for when it is turned off. */
+static int look_holds(const Item *item)
+{
+    const Menu *menu;
+    int i;
+    if (item->kind != ITEM_SUBMENU) return Settings_LookHolds(item->setting);
+    menu = &submenus[item->value];
+    for (i = 0; i < menu->count; i++)
+        if (!Settings_LookHolds(menu->items[i].setting)) return 0;
+    return menu->count > 0;
+}
 
 static int open_menu = -1, hot_item = -1, hover_bar = -1, grabbed, ready, visible = 1;
 /* The open submenu (index into submenus), its row in the bar menu, and its hot row. */

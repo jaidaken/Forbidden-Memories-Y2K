@@ -173,6 +173,8 @@ static const SettingInfo info[SET_COUNT] = {
      * Internal 2x and up, the same picture for less of the CPU; 0, as the console draws them, polygon by polygon on the
      * CPU (render/gpu_model.h). Not yet tried on macOS, so off there until it is turned on. */
     [SET_GPU_MODELS] = {"gpu_models", NULL, "MEMORIES_GPU_MODELS", NULL, GPU_MODELS_AT_FIRST, 0, 1},
+    /* Video > Original console look: console_look[] below over the player's own values. */
+    [SET_ORIGINAL_LOOK] = {"original_look", NULL, "MEMORIES_ORIGINAL_LOOK", NULL, 0, 0, 1},
     /* 0 Off, 1 Textures (fixes affine texture warping; libgpu.c, pgxp.h). */
     [SET_PGXP] = {"pgxp", NULL, "MEMORIES_PGXP", NULL, 0, 0, 1},
 };
@@ -193,6 +195,12 @@ static int override_value[SET_COUNT];
 static unsigned char overridden[SET_COUNT];
 static int pending_set[SET_COUNT], pending_value[SET_COUNT];   /* a change a recording's hold keeps back (Settings_Hold), and what it is */
 static unsigned char said[SET_COUNT];
+static unsigned char from_env[SET_COUNT];   /* its variable was set at the last load */
+/* What SET_ORIGINAL_LOOK holds, and at what (settings.h, Settings_LookHolds). */
+static const struct { SettingId id; int value; } console_look[] = {
+    {SET_XBR, 0}, {SET_HD_TEXT, 0}, {SET_MSAA, 0}, {SET_PGXP, 0}, {SET_GPU_MODELS, 0}, {SET_INTERNAL_SCALE, 1},
+};
+#define CONSOLE_LOOK_COUNT (sizeof(console_look) / sizeof(console_look[0]))
 static char unknown[MAX_UNKNOWN][MAX_LINE];
 static int unknown_count;
 static Named *named;
@@ -334,12 +342,30 @@ static int env_value(int id, int *value)
     return text && *text && parse_value(text, value);
 }
 
+/* The console's value of a setting the console look holds now, else NULL. */
+static const int *look_value(int id)
+{
+    size_t i;
+    if (!values[SET_ORIGINAL_LOOK] || from_env[id]) return NULL;
+    for (i = 0; i < CONSOLE_LOOK_COUNT; i++) {
+        if (console_look[i].id == (SettingId)id) return &console_look[i].value;
+    }
+    return NULL;
+}
+
+/* What the game sees of a setting no replay holds, `own` being the player's value (or its variable's). */
+static int under_look(int id, int own)
+{
+    const int *console = look_value(id);
+    return console ? *console : own;
+}
+
 /* The replay's value over whatever values[id] holds now (which is the player's, base[id]). The replay beats an
  * environment variable too: told once, on stderr, when there was one that said otherwise. */
 static void apply_override(int id)
 {
     int env;
-    base[id] = values[id];
+    base[id] = look_value(id) ? stored[id] : values[id];
     if (!said[id] && env_value(id, &env) && clamp((SettingId)id, env) != override_value[id]) {
         said[id] = 1;
         fprintf(stderr, "memories-pc: settings: the replay's %s=%d wins over the variable %s=%d\n", info[id].key,
@@ -390,12 +416,16 @@ void Settings_Load(void)
     }
     for (id = 0; id < SET_COUNT; id++) {
         int value;
-        if (env_value(id, &value)) values[id] = clamp((SettingId)id, value);
+        from_env[id] = (unsigned char)env_value(id, &value);
+        if (from_env[id]) values[id] = clamp((SettingId)id, value);
         base[id] = values[id];
     }
     /* A replay's values stay over a reload: a Game > Reload settings must not give the player's back. */
     for (id = 0; id < SET_COUNT; id++) {
         if (overridden[id]) apply_override(id);
+    }
+    for (id = 0; id < SET_COUNT; id++) {
+        if (!overridden[id]) values[id] = under_look(id, values[id]);
     }
 }
 
@@ -482,13 +512,38 @@ int Settings_GetPending(SettingId id)
     return pending_set[id] ? pending_value[id] : values[id];
 }
 
+static void change(SettingId id, int value);
+
+/* The observers, and the settings the console look holds when it is what changed. */
+static void announce(SettingId id, int value)
+{
+    size_t i;
+    int at;
+    for (at = 0; at < observer_count; at++) observers[at](id, value);
+    if (id != SET_ORIGINAL_LOOK) return;
+    for (i = 0; i < CONSOLE_LOOK_COUNT; i++) {
+        SettingId held = console_look[i].id;
+        if (!overridden[held] && !from_env[held]) change(held, under_look(held, stored[held]));
+    }
+}
+
 static void set_now(SettingId id, int value)
 {
-    int i;
     pending_set[id] = 0;
     if (values[id] == value) return;
     values[id] = value;
-    for (i = 0; i < observer_count; i++) observers[i](id, value);
+    announce(id, value);
+}
+
+/* A recording holds the change until its next safe point: the save already has the player's choice. */
+static void change(SettingId id, int value)
+{
+    if (holder && holder(id, value)) {
+        pending_set[id] = 1;
+        pending_value[id] = value;
+        return;
+    }
+    set_now(id, value);
 }
 
 void Settings_Set(SettingId id, int value)
@@ -502,19 +557,18 @@ void Settings_Set(SettingId id, int value)
         base[id] = value;
         return;
     }
-    /* A recording holds the change until its next safe point: the save already has the player's choice. */
-    if (holder && holder(id, value)) {
-        pending_set[id] = 1;
-        pending_value[id] = value;
-        return;
-    }
-    set_now(id, value);
+    if (look_value(id)) return;   /* kept for when the console look is turned off */
+    change(id, value);
 }
 
 void Settings_SetNow(SettingId id, int value)
 {
     if (id < 0 || id >= SET_COUNT) return;
     value = clamp(id, value);
+    if (!overridden[id] && look_value(id)) {   /* what was held is the console look's change, not one to save */
+        set_now(id, *look_value(id));
+        return;
+    }
     stored[id] = value;
     if (overridden[id]) {
         base[id] = value;
@@ -552,34 +606,35 @@ int Settings_IdForKey(const char *key)
 
 void Settings_Override(SettingId id, int value)
 {
-    int i;
+    int before;
     if (id < 0 || id >= SET_COUNT || !info[id].key) return;
     value = clamp(id, value);
     pending_set[id] = 0;
     override_value[id] = value;
+    before = values[id];
     if (overridden[id]) {
-        if (values[id] == value) return;
         values[id] = value;
     } else {
         overridden[id] = 1;
         apply_override(id);
-        if (base[id] == value) return;
     }
-    for (i = 0; i < observer_count; i++) observers[i](id, value);
+    if (before != value) announce(id, value);
 }
 
 int Settings_Overridden(SettingId id) { return id >= 0 && id < SET_COUNT && overridden[id]; }
+int Settings_LookHolds(SettingId id) { return id >= 0 && id < SET_COUNT && !overridden[id] && look_value(id); }
 
 int Settings_DropOverrides(void)
 {
-    int id, i, count = 0;
+    int id, own, count = 0;
     for (id = 0; id < SET_COUNT; id++) {
         if (!overridden[id]) continue;
         overridden[id] = 0;
         count++;
-        if (values[id] == base[id]) continue;
-        values[id] = base[id];
-        for (i = 0; i < observer_count; i++) observers[i]((SettingId)id, values[id]);
+        own = under_look(id, base[id]);
+        if (values[id] == own) continue;
+        values[id] = own;
+        announce((SettingId)id, own);
     }
     return count;
 }

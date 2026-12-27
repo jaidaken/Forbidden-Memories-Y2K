@@ -83,6 +83,7 @@ typedef enum {
     SET_CARD_CLICK_EDIT,        /* a click on the big card opens the editor on it (cards_on_screen.h) */
     SET_CARD_PRECISE,           /* the big card (inspect, Mulligan, mods) is drawn at exact sub-pixel places */
     SET_GPU_MODELS,             /* 3D models drawn by the GPU (render/gpu_model.h) */
+    SET_ORIGINAL_LOOK,          /* the console's resolution and drawing, over the player's (Settings_LookHolds) */
     SET_COUNT
 } SettingId;
 
@@ -138,6 +139,12 @@ void Settings_SetNow(SettingId id, int value);
 /* What a menu shows and steps from: the change a hold keeps back while one waits (the row ticks at once, a second click
  * asks to undo it, two slider presses are two steps), else Settings_Get. */
 int Settings_GetPending(SettingId id);
+/* Video > Original console look (SET_ORIGINAL_LOOK): while it is on, Settings_Get gives the console's value of the
+ * settings it holds (internal_scale 1; gpu_models, msaa, xbr, hd_text and pgxp 0). The player's own stay stored, a
+ * Settings_Set on one of them changes only those, and they are back when it is turned off. A replay's value stays over
+ * it, and so does a variable's: a setting whose MEMORIES_<KEY> was set at the load is left alone until the next load.
+ * 1: the switch is on and `id` has its value from it. */
+int Settings_LookHolds(SettingId id);
 #endif
 /* Every fixed setting that has a key as "key=value" words, one space apart, in
  * id order: what a crash report's `settings` fact and a replay's `F settings:`

@@ -1663,7 +1663,29 @@ the file"). So `Settings_Get` reads the old value until the recording's next saf
 else about how settings apply changes. A play never holds (its settings are overridden, whose `Settings_Set` never
 asks), and a play's `P` lines go through `Settings_Override`.
 
-Only the port sets one (`Settings_Override` and `Settings_DropOverrides` are in
+**Original console look** (Video, `original_look`, `MEMORIES_ORIGINAL_LOOK`, off at first) shows the game as the console
+did whatever the player has turned up: while it is on, `Settings_Get` gives `internal_scale` 1 (the software GPU's picture,
+with its dithering) and 0 for `gpu_models`, `msaa`, `xbr`, `hd_text` and `pgxp` (`console_look[]`, settings.c). Aspect,
+CRT, colour, filtering, texture packs and mods are the player's as ever; a pack is drawn at 1x too, at the console's
+detail. Like an override it is a layer and not a change:
+
+- `stored[]` keeps the player's values, so a save writes them, and they are back when it is turned off, at any moment.
+  `Settings_Set` on one of the six changes only what is stored (no observer is told) until then;
+- turning it on or off tells the observers of the switch and then of each of the six that changed, as six clicks would;
+- a replay's value stays over it (HD text is the only one of the six a replay carries), and so does a variable's: a
+  setting whose `MEMORIES_<KEY>` was set at the last `Settings_Load` is left alone by the switch until the next one,
+  even once the player has changed it in the menu, where its row stays live;
+- it is the host's, not a replay's (`Settings_InReplay`), but HD text is in a replay: while recording, what the switch
+  does to it is held and written as a `P` line like a click on HD text, and `Settings_SetNow` does not store it, since it
+  is not the player's choice;
+- the menu dims what it holds with "set by Original console look" (`look_holds`, menu.c; `Settings_LookHolds`), and a
+  row whose whole submenu it holds (Resolution, Anti-aliasing, Precise geometry). "set by the replay" comes first.
+
+`tests/pc/settings_test.c` has the orders of switching, saving, loading, variable, replay and hold;
+`tools/pc/test_original_look.py` plays a duel and a 3D battle with it on, off, and switched in the middle;
+`player_replay_test.py` records and plays with it on and off.
+
+Only the port sets an override (`Settings_Override` and `Settings_DropOverrides` are in
 `NOT_LENT_TO_MODS`, tools/pc/build_config.py). `Settings_InReplay` says which
 settings a replay carries (the game's and the picture's, not the host's: the
 table is in `notes/replays.md`, What is not in a replay). The menu dims the row
