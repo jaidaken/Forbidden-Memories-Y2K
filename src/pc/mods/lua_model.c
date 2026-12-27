@@ -10,7 +10,7 @@
 #define PICTURES MODEL_SERVICE_PICTURES_EACH
 #define FIRST_PICTURE 33
 #define SCENES MODEL_SERVICE_SCENES_EACH
-#define FIRST_SCENE 65
+#define FIRST_SCENE 0x10000 /* a .glb file's number comes of its name (scene_number) */
 #define SCENE_FILE_MOST (64u << 20) /* as pc/models/glb.h */
 #define PICTURE_W 256
 #define PICTURE_H 224
@@ -38,9 +38,9 @@ typedef struct {
     unsigned char *texels; /* and 256 colors after them */
 } Picture;
 
-/* A .glb file of the mod's. A loaded state does not touch it: there is nothing of the game in it. */
+/* A .glb file of the mod's. A loaded state takes none away: there is nothing of the game in it. */
 typedef struct {
-    int handle;
+    int handle, number;
     char file[FILE_NAME];
 } Scene;
 
@@ -183,7 +183,7 @@ static Model *model_at(lua_State *L, int index)
 {
     Script *s = script_of(lua_of(L));
     const int number = whole_at(L, index, "model", -0x7FFFFFFF, 0x7FFFFFFF);
-    if (s && number >= FIRST_SCENE && number < FIRST_SCENE + SCENES && s->scenes[number - FIRST_SCENE].handle)
+    if (number >= FIRST_SCENE)
         luaL_error(L, "model %d is a .glb file, which is drawn and nothing else: it has no rows, no parts and no attack", number);
     if (!s || number < 1 || number > MODELS || !s->models[number - 1].handle)
         luaL_error(L, "there is no model %d: it was never loaded, or was freed, or a save state was loaded that did not have it "
@@ -410,20 +410,43 @@ static int read_scene(const Script *s, const char *file, char *why, size_t why_s
     return scene;
 }
 
+/* A file's number is the same in every load, every state and every run: it comes of the name (FNV-1a). So a number kept in a
+ * local and one that a state brings back in yfm.state are the same file's, whichever was loaded first. */
+static int scene_number(const char *name)
+{
+    uint32_t hash = 2166136261u;
+    for (; *name; name++) hash = (hash ^ (unsigned char)*name) * 16777619u;
+    return FIRST_SCENE + (int)(hash % (0x7FFFFFFFu - FIRST_SCENE));
+}
+
+/* The place of the script's scene of that number, or -1. */
+static int scene_place(const Script *s, int number)
+{
+    for (int i = 0; s && i < SCENES; i++) if (s->scenes[i].handle && s->scenes[i].number == number) return i;
+    return -1;
+}
+
 static int scene_load(lua_State *L, const char *name)
 {
     Script *s = mine(L);
     const MemoriesLuaHost *host = MemoriesLua_Host(s->lua);
     char why[512];
-    int i = 0, handle;
-    while (i < SCENES && s->scenes[i].handle) i++;
+    const int number = scene_number(name);
+    int i = scene_place(s, number), handle;
+    if (i >= 0) { /* it has it already */
+        if (strcmp(s->scenes[i].file, name)) return refused(L, "two files of the script's have names of one number: give one another name");
+        lua_pushinteger(L, number);
+        return 1;
+    }
+    for (i = 0; i < SCENES && s->scenes[i].handle; i++) continue;
     if (i == SCENES) return refused(L, "a script has 8 .glb files at once");
     MemoriesLua_ChargeBytes(L, COST_LOAD * 16);
     if (!(handle = read_scene(s, name, why, sizeof(why)))) return refused(L, why);
     s->scenes[i].handle = handle;
+    s->scenes[i].number = number;
     memcpy(s->scenes[i].file, name, strlen(name) + 1); /* read_scene has seen to its length */
     if (why[0] && host->log) host->log(host->context, why);
-    lua_pushinteger(L, FIRST_SCENE + i);
+    lua_pushinteger(L, number);
     if (!why[0]) return 1;
     lua_pushlstring(L, why, strlen(why));
     return 2;
@@ -433,11 +456,12 @@ static int scene_load(lua_State *L, const char *name)
 static Scene *scene_of(lua_State *L, int index)
 {
     Script *s = script_of(lua_of(L));
-    const int number = whole_at(L, index, "model", -0x7FFFFFFF, 0x7FFFFFFF);
+    const int number = whole_at(L, index, "model", -0x7FFFFFFF, 0x7FFFFFFF), place = scene_place(s, number);
     if (number < FIRST_SCENE) return NULL;
-    if (!s || number >= FIRST_SCENE + SCENES || !s->scenes[number - FIRST_SCENE].handle)
-        luaL_error(L, "there is no model %d: it was never loaded, or was freed", number);
-    return &s->scenes[number - FIRST_SCENE];
+    if (place < 0)
+        luaL_error(L, "the script does not have the .glb file of number %d: it was never loaded, or was freed, or could not be read again "
+                      "after a save state (ask yfm.model.has, or load it: that costs nothing for one it has)", number);
+    return &s->scenes[place];
 }
 
 static void scene_pose_at(lua_State *L, int index, ScenePose *pose)
@@ -641,7 +665,7 @@ static int model_has(lua_State *L)
     const int number = whole_at(L, 1, "model", -0x7FFFFFFF, 0x7FFFFFFF), picture = number >= FIRST_PICTURE;
     const int place = number - (picture ? FIRST_PICTURE : 1);
     (void)service;
-    if (number >= FIRST_SCENE) lua_pushboolean(L, s && number < FIRST_SCENE + SCENES && s->scenes[number - FIRST_SCENE].handle);
+    if (number >= FIRST_SCENE) lua_pushboolean(L, scene_place(s, number) >= 0);
     else lua_pushboolean(L, s && place >= 0 && (picture ? place < PICTURES && s->pictures[place].handle : place < MODELS && s->models[place].handle));
     return 1;
 }
@@ -1035,7 +1059,7 @@ int MemoriesLuaModel_Pack(MemoriesLua *lua, unsigned char *out, size_t room)
     memcpy(out + 4, &scenes, 4);
     out += 8;
     for (int i = 0; i < SCENES; i++) {
-        KeptScene one = {FIRST_SCENE + i, ""};
+        KeptScene one = {s->scenes[i].number, ""};
         if (!s->scenes[i].handle) continue;
         memcpy(one.file, s->scenes[i].file, sizeof(one.file));
         memcpy(out, &one, sizeof(one));
@@ -1080,24 +1104,22 @@ static int bring_back(Script *s, const MemoriesLuaModels *service, const Kept *f
     return 1;
 }
 
-/* The .glb files that the script had when the state was made: those it still has stay as they are, the others are read again. */
+/* The .glb files that the script had when the state was made. Those it has now stay, whether the state has them or not; one that
+ * only the state has is read again, under its number. */
 static void scenes_back(Script *s, const KeptScene *kept, int count)
 {
     const MemoriesLuaHost *host = MemoriesLua_Host(s->lua);
-    for (int i = 0; i < SCENES; i++) {
-        Scene *scene = &s->scenes[i];
-        const KeptScene *one = NULL;
-        char why[512], text[640];
-        for (int k = 0; k < count; k++) if (kept[k].number == FIRST_SCENE + i && memchr(kept[k].file, 0, FILE_NAME)) one = &kept[k];
-        if (scene->handle && one && !strcmp(scene->file, one->file)) continue;
-        if (scene->handle) s->service->free(s->owner, scene->handle);
-        memset(scene, 0, sizeof(*scene));
-        if (!one) continue;
-        if ((scene->handle = read_scene(s, one->file, why, sizeof(why))) != 0) {
-            memcpy(scene->file, one->file, FILE_NAME);
+    for (int k = 0; k < count; k++) {
+        char why[512] = "the script has 8 others by now", text[640];
+        int i = 0;
+        if (!memchr(kept[k].file, 0, FILE_NAME) || kept[k].number != scene_number(kept[k].file) || scene_place(s, kept[k].number) >= 0) continue;
+        while (i < SCENES && s->scenes[i].handle) i++;
+        if (i < SCENES && (s->scenes[i].handle = read_scene(s, kept[k].file, why, sizeof(why))) != 0) {
+            s->scenes[i].number = kept[k].number;
+            memcpy(s->scenes[i].file, kept[k].file, FILE_NAME);
             continue;
         }
-        snprintf(text, sizeof(text), "model %d of the save state could not be loaded again: %s", (int)one->number, why);
+        snprintf(text, sizeof(text), "%.63s of the save state could not be loaded again: %s", kept[k].file, why);
         if (host->log) host->log(host->context, text);
     }
 }

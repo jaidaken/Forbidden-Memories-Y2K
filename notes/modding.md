@@ -4088,10 +4088,11 @@ card or a shadow behind a column is hidden by it. It costs the game next to noth
 
 | | |
 |---|---|
-| `yfm.model.load("umi.glb")` | its number, and what of it is left out, if anything; or `nil` and why |
+| `yfm.model.load("umi.glb")` | its number, and what of it is left out, if anything; or `nil` and why. A file that the script has already is not read again: it is the same number |
 | `yfm.model.draw(scene[, where])` | puts it into this frame: `true`, or `false` when the game does not show such a field now. Eight a frame, of all the mods |
 | `yfm.model.shown()` | whether the picture shows such files as it is now; else `false` and why. For what a script shows, not for the rules: it is another in the next player's game, or in a replay |
-| `yfm.model.free(scene)`, `.has(scene)` | as for a model. The other functions of `yfm.model` are not for a .glb file |
+| `yfm.model.free(scene)` | lets go of the file, for the whole script: there is one of each, however often it was loaded. `load` reads it again (and so takes a file that has changed) |
+| `yfm.model.has(scene)` | whether the script has it. The other functions of `yfm.model` are not for a .glb file |
 
 `where`, all of which may be left out:
 
@@ -4111,8 +4112,10 @@ where it is, so draw some on your ground.
 
 **Where it is not shown.** Scenes are in the OpenGL picture only, at Internal 2x and up, with Video > 3D models on the GPU on (off on macOS at first). Else the
 player sees the game's own field, with nothing for the script to do; one that wants something else there asks `shown()` and draws a model of a
-[record](#the-record). The game itself never knows: what it computes, a save state and a replay are the same with and without it. A loaded state has the scene
-again, from the file of that name.
+[record](#the-record). The game itself never knows: what it computes, a save state and a replay are the same with and without it. 
+
+**Save states.** A file's number is always the same, so it may be in a `local`, as above, or in `yfm.state`. Loading a state takes no file away from the script.
+One that the script had when the state was made and does not have now, let go since or in a new run, is read again, if there is room for it beside those it has.
 
 **From C.** `ModelService_LoadScene(owner, bytes, size, why, sizeof(why))`, `ModelService_ScenePose(&pose)`, `ModelService_DrawScene(owner, scene, &pose)`,
 `ModelService_SceneShown(why, sizeof(why))` and `ModelService_Free`, in `pc/models/model_service.h`, with the owner that `ModelService_Owner("mod-id")` gives.

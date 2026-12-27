@@ -978,6 +978,7 @@ static void once_between(void)
     }
 }
 
+static int scenes_held(void) { return ModelHandles_Held(&scene_pool, SCRIPT_OWNER(find("one"))); }
 /* .glb files: loaded, drawn, refused with a reason, and back with a state by their names. */
 static void scenes(void)
 {
@@ -994,16 +995,21 @@ static void scenes(void)
     write_text("mods/one/bad.glb", "x");
     memset(large + 3, 'x', sizeof(large) - 4);
     write_text("mods/one/large.glb", large);
-    in_frame("local u, none = M.load('umi.glb') assert(u == 65 and none == nil and M.has(u) and not M.has(66) and not M.has(73))\n"
+    for (int i = 4; i <= 9; i++) {
+        char name[32];
+        snprintf(name, sizeof(name), "mods/one/n%d.glb", i);
+        write_text(name, "glb");
+    }
+    in_frame("local u, none = M.load('umi.glb') assert(u >= 0x10000 and none == nil and M.has(u) and not M.has(u + 1) and not M.has(65) and M.load('umi.glb') == u)\n"
              "assert(M.draw(u) == true and M.shown() == true)\n"
-             "local a, what = M.load('moves.glb') assert(a == 66 and what == 'moves.glb: left out: its animations', what)\n"
+             "local a, what = M.load('moves.glb') assert(a ~= u and what == 'moves.glb: left out: its animations', what)\n"
              "local b, why = M.load('bad.glb') assert(b == nil and why == 'bad.glb: it is no .glb file', why)\n"
              "for _, f in ipairs{'none.glb', '../two/x.glb', '/etc/x.glb', 'sub/', ('x'):rep(80) .. '.glb'} do b, why = M.load(f) assert(b == nil and why, f) end\n"
-             "assert(M.load('large.glb') == 67)\n"
-             "for i = 68, 72 do assert(M.load('umi.glb') == i) end b, why = M.load('umi.glb') assert(b == nil and why:find('8 .glb'))\n"
+             "local large = M.load('large.glb') assert(large)\n"
+             "for i = 4, 8 do assert(M.load('n' .. i .. '.glb')) end b, why = M.load('n9.glb') assert(b == nil and why:find('8 .glb') and M.load('n8.glb'))\n"
              "for _, f in ipairs{M.bounds, M.body, M.parts, M.at, M.settle, M.sounds} do assert(no(f, u):find('is a .glb file')) end\n"
              "assert(no(M.play, u, 1):find('.glb') and no(M.effect, m, u):find('.glb'))\n"
-             "M.free(u) assert(not M.has(u) and no(M.draw, u):find('no model 65')) assert(M.load('umi.glb') == 65)");
+             "M.free(u) assert(not M.has(u) and no(M.draw, u):find('does not have') and no(M.free, u)) assert(M.load('umi.glb') == u)");
     assert(scene_size == 3 && ModelHandles_Held(&scene_pool, SCRIPT_OWNER(find("one"))) == 8);
     in_frame("local u = M.load('large.glb') M.draw(u)");
     assert(scene_size == sizeof(large) - 1);
@@ -1020,7 +1026,7 @@ static void scenes(void)
     not_shown = no_frame = 1;
     in_frame("local u = M.load('umi.glb') local s, why = M.shown() assert(s == false and why:find('1x') and M.draw(u) == false)");
     not_shown = no_frame = 0;
-    /* A state: what is there stays, what is not comes back, and a new process has them all. */
+    /* A state: what the script has stays, what only the state has comes back, and a new process has them all. */
     script(keeps);
     frames(1);
     well();
@@ -1029,18 +1035,26 @@ static void scenes(void)
     load_state();
     frames(1);
     well();
-    assert(scene_loads == 0 && scene_posed.over);
+    assert(scene_loads == 0 && scene_posed.over && scenes_held() == 2);
     Mods_DamageLife(1, 8000, 1, 0);
-    frames(1); /* other.glb in the place of umi.glb */
-    assert(scene_loads == 1);
+    frames(1); /* umi.glb let go, other.glb instead */
+    assert(scene_loads == 1 && scenes_held() == 2);
+    load_state(); /* yfm.state has umi.glb's number again, and that is umi.glb's */
+    assert(scene_loads == 2 && scenes_held() == 3);
+    script("yfm.state = {} function frame() local M = yfm.model assert(M.load('umi.glb') == yfm.state.a and M.load('sub/B.GLB') == yfm.state.b) done = true end\n"
+           "function reset() assert(yfm.model.has(yfm.state.a) and yfm.model.has(yfm.state.b)) end function stop() assert(done) end");
+    assert(!scenes_held());
     load_state();
-    assert(scene_loads == 2 && ModelHandles_Held(&scene_pool, SCRIPT_OWNER(find("one"))) == 2);
-    script(keeps);
-    assert(!ModelHandles_Held(&scene_pool, SCRIPT_OWNER(find("one"))));
-    load_state();
-    assert(ModelHandles_Held(&scene_pool, SCRIPT_OWNER(find("one"))) == 2 && scene_loads == 4);
     frames(1);
     well();
+    assert(scenes_held() == 2 && scene_loads == 4);
+    /* A name that is not its number's, as only a damaged state has, and more than there is room for. */
+    script("yfm.state = {} function init() end local n = 0 function frame() n = n + 1 if n == 1 then for i = 4, 9 do yfm.model.load('n' .. i .. '.glb') end yfm.model.load('large.glb') end end");
+    frames(1);
+    assert(scenes_held() == 7);
+    load_state(); /* of its two, one still fits */
+    well();
+    assert(scenes_held() == 8);
     /* Its file is gone by then: the number has no model, and the script is told by has(). */
     {
         char path[600];
@@ -1050,6 +1064,37 @@ static void scenes(void)
     script("yfm.state = {} function reset() assert(not yfm.model.has(yfm.state.a) and yfm.model.has(yfm.state.b)) end");
     load_state();
     well();
+    write_text("mods/one/umi.glb", "glb");
+    /* The notes' own example, its number in a local, in a script that has a yfm.state for something else: a state from before the
+     * scene was there, and then round after round of save, a new process, and load. */
+    {
+        static const char example[] =
+            "yfm.state = {hits = 0} local umi\n"
+            "function frame() if yfm.model.field() then umi = umi or assert(yfm.model.load('umi.glb')) yfm.model.draw(umi) end end";
+        script(example);
+        no_frame = 1;
+        frames(1);
+        save_state(); /* no field yet */
+        no_frame = 0;
+        frames(2);
+        assert(scenes_held() == 1);
+        load_state();
+        scene_drawn = 0;
+        frames(2);
+        well();
+        assert(scene_drawn && scenes_held() == 1);
+        for (int round = 0; round < 12; round++) {
+            save_state();
+            script(example);
+            if (round & 1) frames(1); /* it has loaded its own before the state is */
+            load_state();
+            load_state();
+            scene_drawn = 0;
+            frames(2);
+            well();
+            assert(scene_drawn && scenes_held() == 1);
+        }
+    }
     /* One without a yfm.state keeps what it has. */
     script("local m function frame() m = m or yfm.model.load('other.glb') yfm.model.draw(m) end");
     frames(1);
@@ -1067,7 +1112,7 @@ static void anything(void)
 {
     in_frame("local names, seen = {}, 0 for k in pairs(M) do names[#names + 1] = k end table.sort(names)\n"
              "local seed = 7 local function r(n) seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF return (seed >> 8) % n + 1 end\n"
-             "local v = {0/0, 1/0, -1/0, 0, -1, 1, 2, 12, 13, 33, 4096, 1e18, -1e18, math.maxinteger, math.mininteger, 0.5, 65, 'other.glb', 'field', 'screen', 'attack', 'own', '', '1', true, false, {}, print,\n"
+             "local v = {0/0, 1/0, -1/0, 0, -1, 1, 2, 12, 13, 33, 4096, 1e18, -1e18, math.maxinteger, math.mininteger, 0.5, 65, 0x10000, 'other.glb', 'field', 'screen', 'attack', 'own', '', '1', true, false, {}, print,\n"
              " {x = 1e9}, {x = 5, stand = true}, {left = 0, top = 0, right = 9, bottom = 9, depth = 3}, ('x'):rep(512), 'abcdef', 3}\n"
              "for i = 1, 400 do local a = {} for k = 1, r(5) do a[k] = v[r(#v)] end local ok = pcall(M[names[i % #names + 1]], table.unpack(a, 1, 5)) if ok then seen = seen + 1 end\n"
              " if yfm.left() < 60000 then break end end assert(seen > 20)");
