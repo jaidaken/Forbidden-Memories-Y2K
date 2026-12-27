@@ -12,8 +12,11 @@
 #define TOKENS_MOST (1 << 20)
 #define DEEP_MOST 64
 #define LIST_MOST 65536    /* of any one kind of thing in the file */
-#define MEMBERS_MOST 256   /* of an object that are looked through: the format's have some twenty at most. Some are gone to once for each node, and
-                            * without this one with a hundred thousand held the game for minutes */
+/* The work of a whole file, in bytes gone through, a member of an object counting as MEMBER_COST. A small file can have one thing
+ * that is long (an object of a hundred thousand members, a number of a million digits, an image) gone to once for each of
+ * thousands of nodes, which held the game for minutes. One with 64 MB of images and 16,384 objects takes less than half of this. */
+#define WORK_MOST ((int64_t)192 << 20)
+#define MEMBER_COST 4
 #define PLACE_MOST 1e6f    /* a coordinate, in units */
 
 enum { OBJECT, ARRAY, STRING, NUMBER, WORD };
@@ -60,6 +63,7 @@ typedef struct Reader {
     int visited;         /* primitives gone to so far, shown or not */
     int *image_of;       /* each image of the file's: its place in the scene, -1 not used yet */
     unsigned left;
+    int64_t *work;       /* what is left of WORK_MOST, below 0 once it is spent */
     GlbScene *scene;
     char *why;
     size_t why_size;
@@ -74,6 +78,13 @@ static int no(Reader *r, const char *format, ...)
         va_end(arguments);
     }
     return 0;
+}
+
+/* 0: the file's work is spent, and it is refused whatever else is found (Glb_Read). */
+static int spend(const Reader *r, size_t bytes)
+{
+    if (*r->work >= 0) *r->work -= (int64_t)bytes;
+    return *r->work >= 0;
 }
 
 static uint32_t word(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -155,12 +166,12 @@ static int is(const Reader *r, int token, const char *text)
     return t->kind == STRING && (size_t)(t->to - t->from) == length && !memcmp(r->text + t->from, text, length);
 }
 
-/* A member of an object: its token, or -1 (also for `object` -1, for what is no object, and past MEMBERS_MOST others). */
+/* A member of an object: its token, or -1 (also for `object` -1, for what is no object). */
 static int member(const Reader *r, int object, const char *name)
 {
-    int at, left = MEMBERS_MOST;
+    int at;
     if (object < 0 || r->tokens[object].kind != OBJECT) return -1;
-    for (at = object + 1; at < r->tokens[object].next && left--; at = r->tokens[at + 1].next) {
+    for (at = object + 1; at < r->tokens[object].next && spend(r, MEMBER_COST); at = r->tokens[at + 1].next) {
         if (is(r, at, name)) return at + 1;
     }
     return -1;
@@ -182,6 +193,7 @@ static double number(const Reader *r, int token, double otherwise)
     if (token < 0 || r->tokens[token].kind != NUMBER) return otherwise;
     t = &r->tokens[token];
     at = t->from;
+    if (!spend(r, (size_t)(t->to - at))) return NAN;
     if (r->text[at] == '-') at++;
     for (; at < t->to && ((r->text[at] >= '0' && r->text[at] <= '9') || (r->text[at] == '.' && !down)); at++) {
         if (r->text[at] == '.') {
@@ -542,7 +554,7 @@ static int image_at(Reader *r, int i)
     if (r->image_of[i] >= 0) return r->image_of[i];
     named(r, IMAGES, i, name, sizeof(name));
     if (member(r, token, "uri") >= 0) return no(r, "%s is in a file of its own: export as glTF Binary (.glb)", name) - 1;
-    if (!view_at(r, whole(r, member(r, token, "bufferView"), LIST_MOST, -2), &from, &size, &stride)) return -1;
+    if (!view_at(r, whole(r, member(r, token, "bufferView"), LIST_MOST, -2), &from, &size, &stride) || !spend(r, size)) return -1;
     if (size > 2 && r->data[from] == 0xFF && r->data[from + 1] == 0xD8)
         return no(r, "%s is a JPEG, and only PNG is supported: save it as a PNG (Blender: Image > Save As) and export again", name) - 1;
     if (size > 12 && !memcmp(r->data + from, "RIFF", 4) && !memcmp(r->data + from + 8, "WEBP", 4))
@@ -884,8 +896,10 @@ static int chunks(Reader *r, const uint8_t *bytes, size_t size)
 GlbScene *Glb_Read(const void *bytes, size_t size, char *why, size_t why_size)
 {
     Reader r = {0};
+    int64_t work = WORK_MOST;
     GlbScene *made;
     int i, ok;
+    r.work = &work;
     r.why = why;
     r.why_size = why_size;
     if (why_size) why[0] = 0;
@@ -896,6 +910,10 @@ GlbScene *Glb_Read(const void *bytes, size_t size, char *why, size_t why_size)
     ok = chunks(&r, bytes, size) && parse(&r);
     if (ok && (r.tokens[0].kind != OBJECT)) ok = bad(&r);
     ok = ok && requirements(&r) && lists(&r) && walk(&r) && build(&r);
+    if (work < 0) { /* and not for what was not found any more */
+        if (why_size) why[0] = 0;
+        ok = no(&r, "it would take too long to read: something in it is very long and used over and over");
+    }
     made = r.scene;
     for (i = 0; ok && i < (int)(sizeof(left_names) / sizeof(left_names[0])); i++) {
         const size_t used = strlen(made->left_out);

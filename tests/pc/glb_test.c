@@ -443,34 +443,88 @@ static void at_the_edges(void)
     make_data();
 }
 
+/* 64 images that are one PNG, of a pixel and four megabytes of a chunk that means nothing: each would be read again. */
+static void many_images(void)
+{
+    enum { LONG = 4 << 20 };
+    uint8_t *own = malloc(20 + 65536 + 8 + LONG + 4096), *at = own + 20 + 65536 + 8;
+    static const uint8_t pixel[4] = {1, 2, 3, 4};
+    char *text = (char *)own + 20;
+    png_image png;
+    png_alloc_size_t size = 4096;
+    size_t used = 0;
+    GlbScene *s;
+    clock_t began;
+    int i;
+    memset(own, 0, 20 + 65536 + 8 + LONG + 4096);
+    memset(&png, 0, sizeof(png));
+    png.version = PNG_IMAGE_VERSION;
+    png.width = png.height = 1;
+    png.format = PNG_FORMAT_RGBA;
+    CHECK(png_image_write_to_memory(&png, at + 36, &size, 0, pixel, 0, NULL));
+    memmove(at + 36 + 33 + 12 + LONG, at + 36 + 33, size - 33); /* after the head */
+    memcpy(at + 36 + 33, "\0\x40\0\0prVt", 8);
+    used += (size_t)sprintf(text, "{\"asset\":{\"version\":\"2.0\"},\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],\"meshes\":[{\"primitives\":[");
+    for (i = 0; i < 64; i++) used += (size_t)sprintf(text + used, "%s{\"attributes\":{\"POSITION\":0},\"material\":%d}", i ? "," : "", i);
+    used += (size_t)sprintf(text + used, "]}],\"materials\":[");
+    for (i = 0; i < 64; i++) used += (size_t)sprintf(text + used, "%s{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":%d}}}", i ? "," : "", i);
+    used += (size_t)sprintf(text + used, "],\"textures\":[");
+    for (i = 0; i < 64; i++) used += (size_t)sprintf(text + used, "%s{\"source\":%d}", i ? "," : "", i);
+    used += (size_t)sprintf(text + used, "],\"images\":[");
+    for (i = 0; i < 64; i++) used += (size_t)sprintf(text + used, "%s{\"bufferView\":1}", i ? "," : "");
+    used += (size_t)sprintf(text + used, "],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],"
+                                         "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":%d}],\"buffers\":[{}]}", (int)size + 12 + LONG);
+    memset(text + used, ' ', 65536 - used);
+    put(own, 0x46546C67u);
+    put(own + 4, 2);
+    put(own + 8, 20 + 65536 + 8 + LONG + 4096);
+    put(own + 12, 65536);
+    put(own + 16, 0x4E4F534Au);
+    put(own + 20 + 65536, LONG + 4096);
+    put(own + 20 + 65536 + 4, 0x004E4942u);
+    began = clock();
+    s = Glb_Read(own, 20 + 65536 + 8 + LONG + 4096, why, sizeof(why));
+    if (s || !strstr(why, "too long to read")) printf("64 images: %s\n", s ? "taken" : why), failures++;
+    CHECK(clock() - began < 4 * CLOCKS_PER_SEC);
+    Glb_Free(s);
+    free(own);
+}
+
 /* Files of a few megabytes that are within every limit but one of time: each had held the game for minutes. */
 static void in_time(void)
 {
     char *many = malloc(1 << 22), *at;
     clock_t began;
     int which, i;
-    for (which = 0; which < 2; which++) {
-        const int nodes = which ? 30000 : 16000;
+    for (which = 0; which < 4; which++) {
+        const int nodes = which == 1 ? 30000 : 16000;
         at = many;
         at += sprintf(at, "{\"asset\":{\"version\":\"2.0\"},\"scenes\":[{\"nodes\":[0");
         for (i = 1; i < nodes; i++) at += sprintf(at, ",%d", i);
         at += sprintf(at, "]}],\"nodes\":[{\"mesh\":0}");
         for (i = 1; i < nodes; i++) at += sprintf(at, ",{\"mesh\":0}");
-        if (which) { /* a mesh of lines, which are left out, shown over and over */
+        if (which == 1) { /* a mesh of lines, which are left out, shown over and over */
             at += sprintf(at, "],\"meshes\":[{\"primitives\":[{\"mode\":1}");
             for (i = 1; i < nodes; i++) at += sprintf(at, ",{\"mode\":1}");
             at += sprintf(at, "]}],\"accessors\":[{");
-        } else { /* an accessor with 200,000 members before those that are asked for */
+        } else { /* an accessor with 200,000 members before those that are asked for, or whose count has a million digits, or as many in its exponent */
             at += sprintf(at, "],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\"accessors\":[{");
-            for (i = 0; i < 200000; i++) at += sprintf(at, "\"k%d\":0,", i);
+            for (i = 0; i < 200000 && !which; i++) at += sprintf(at, "\"k%d\":0,", i);
+            if (which) {
+                at += sprintf(at, which == 2 ? "\"count\":3." : "\"count\":3e");
+                memset(at, '0', 1000000);
+                at += 1000000;
+                *at++ = ',';
+            }
         }
         sprintf(at, "\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],\"buffers\":[{\"byteLength\":36}]}");
         strcpy(json, many);
         began = clock();
-        refused(which ? "more than 16384 objects" : "no known kind");
+        refused(which == 1 ? "more than 16384 objects" : which == 2 ? "no known kind" : "too long to read");
         CHECK(clock() - began < 4 * CLOCKS_PER_SEC); /* some hundredths of one, and more with the sanitizers */
     }
     free(many);
+    many_images();
 }
 
 static uint32_t state = 1;
