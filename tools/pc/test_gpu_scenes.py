@@ -40,14 +40,15 @@ INTERFACE = ((16, 27, 62, 44), (16, 200, 300, 238))
 CARD = (6, 58, 58, 112)
 
 SCRIPT = """
+yfm.state = {} -- the model's number: a state has where it is in its row for a script with one
 local scenes = {}
 function frame()
     local say = yfm.files.read("say")
     if not say or say == "" or not yfm.model.field() then return end
     if say:sub(1, 6) == "twice " then -- a model of the disc's, drawn twice in each frame, before the scene and after it
         say = say:sub(7)
-        if not twice then twice = assert(yfm.model.load(1)) yfm.model.play(twice, "attack") end
-        yfm.model.draw(twice, { stand = true, x = 0, z = 60, scale = 900 })
+        if not yfm.state.twice then yfm.state.twice = assert(yfm.model.load(1)) yfm.model.play(yfm.state.twice, "attack") end
+        yfm.model.draw(yfm.state.twice, { stand = true, x = 0, z = 60, scale = 900 })
     end
     if say:sub(1, 5) == "free " then -- all but those to be drawn
         for other, scene in pairs(scenes) do yfm.model.free(scene) scenes[other] = nil end
@@ -62,7 +63,7 @@ function frame()
         end
         yfm.model.draw(scenes[name], where)
     end
-    if twice then yfm.model.draw(twice, { stand = true, x = 60, z = -60, scale = 900 }) end
+    if yfm.state.twice then yfm.model.draw(yfm.state.twice, { stand = true, x = 60, z = -60, scale = 900 }) end
 end
 """
 
@@ -252,11 +253,12 @@ def the_rest(arguments, expect, frame):
             state = run.game.save("twice.state")
             seen = []
             for again in range(2):
-                for _ in range(8):
-                    run.game.step(3)
+                for _ in range(17):
+                    run.game.step(1)
                     seen.append(run.game.hash())
                 run.game.load(state)
-            expect(seen[:8] == seen[8:] and len(set(seen)) > 4, f"{name}: the model does not go on after a load as it did: {[a == b for a, b in zip(seen[:8], seen[8:])]}")
+            before, after = seen[1:17], seen[17:33]  # a load plays one frame itself
+            expect(before == after and len(set(before)) > 8, f"{name}: the model does not go on after a load as it did: {[a == b for a, b in zip(before, after)]}")
             expect("script error" not in run.log(), f"{name}: the script ended")
             moves.append(seen)
     expect(moves[0] == moves[1], "a scene drawn between two drawings of a model changes the model")
