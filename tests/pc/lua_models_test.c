@@ -65,6 +65,9 @@ UNUSED(ModelService_Body, int a, int b, int c, ModelBody *d)
 UNUSED(ModelService_Parts, int a, int b, const ModelPose *c, ModelPlace *d, int e)
 UNUSED(ModelService_Project, int a, int b, int c, int d, int e, int *f, int *g, int *h)
 UNUSED(ModelService_DrawPicture, int a, int b, const ModelQuad *c)
+UNUSED(ModelService_LoadScene, int a, const void *b, uint32_t c, char *d, int e)
+UNUSED(ModelService_DrawScene, int a, int b, const ScenePose *c)
+UNUSED(ModelService_SceneShown, char *a, int b)
 
 int main(void)
 {

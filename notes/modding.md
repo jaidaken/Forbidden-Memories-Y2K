@@ -3831,6 +3831,7 @@ A script that needs something of a later version asks for it, `if yfm.version >=
 | 2 | `yfm.on`, `yfm.after`, `yfm.state`, `yfm.cards`, `yfm.duel`, `yfm.game`, `yfm.left` and the rest of this section |
 | 3 | `stop()`; what `yfm.on` and `yfm.after` return; the event `"effect"`; `yfm.menu_open`, `yfm.limit`, `yfm.share`, `yfm.shared`, `yfm.hud.hide`, `yfm.input.take`, `yfm.cards.notes`, `yfm.cards.tag`, `yfm.duelists.drops`, `yfm.duelists.deck`, `yfm.draw.image`, `yfm.draw.menu_height`, `yfm.sound.new`, `yfm.game.copy`; `yfm.game.call` of `LoadImage`, `StoreImage`, `DrawSync` and `GsSortPoly`; `yfm.setting` gives the declared default |
 | 4 | `yfm.work`, `yfm.model` |
+| 5 | `yfm.model` with .glb files, `yfm.model.shown` |
 
 ### Changing the rules from a script
 
@@ -4056,6 +4057,65 @@ recorded. The log (`MEMORIES_LOG=mods`) has the hash of each that is loaded.
 
 A name whose model cannot be had (broken, changed since the start, or [bigger than a record](#bigger-models), which only a battle draws) is `nil` and why; the battle and a card's
 number take its base then.
+
+**A scene of your own.** A `.glb` file in the mod's folder, as Blender exports one (File > Export > glTF 2.0, format *glTF Binary*), takes the place
+of the duel's field:
+
+```lua
+local umi
+function frame()
+    if yfm.model.field() then
+        umi = umi or assert(yfm.model.load("umi.glb"))
+        yfm.model.draw(umi)
+    end
+end
+```
+
+`examples/mods/lua-scene` is this with an island and its sky. The GPU draws it with a depth for every pixel, so the game's 3D stands *in* it: a monster, a
+card or a shadow behind a column is hidden by it. It costs the game next to nothing: tens of thousands of triangles hold 60 frames a second on a phone.
+
+- **Size and place.** A metre is 100 units of the field. The middle of the mat is Blender's origin, the ground the cards stand on is height 0, and what is in
+  front in Blender (towards -Y) is on the player's side. The cards stand within 1.5 metres to each side and 2 up and down the field.
+- **What is taken.** Meshes with the place, turn and size of their objects; vertex colours; of a material its base colour (a colour, a PNG image, or both), its
+  alpha (opaque, cut out, or blended), whether both sides are seen ("Backface Culling" off), "unlit", and how the image is repeated, moved and smoothed.
+- **What is left out**, and named by `load` and in the log: animations, armatures (the mesh stands as it was modelled), shape keys, lines and points, and
+  all other textures (normal, metal, roughness, light).
+- **What is refused**, with the reason: images that are not PNG (a JPEG has to be saved as a PNG in Blender, Image > Save As), files outside the .glb,
+  compression (Draco: leave *Compression* off).
+- **How much.** 200,000 triangles, 600,000 vertices and 64 MB (an object counts as often as it is shown); 64 images of 2048 x 2048 at most, 64 MB of them,
+  4 bytes a pixel (a larger one, up to 4096, is halved). A script has 8 files at once, all the mods 16.
+- **Loading** reads the images there and then: some tens of milliseconds, more on a phone. Do it once, not each frame.
+
+| | |
+|---|---|
+| `yfm.model.load("umi.glb")` | its number, and what of it is left out, if anything; or `nil` and why |
+| `yfm.model.draw(scene[, where])` | puts it into this frame: `true`, or `false` when the game does not show such a field now. Eight a frame, of all the mods |
+| `yfm.model.shown()` | whether the picture shows such files as it is now; else `false` and why. For what a script shows, not for the rules: it is another in the next player's game, or in a replay |
+| `yfm.model.free(scene)`, `.has(scene)` | as for a model. The other functions of `yfm.model` are not for a .glb file |
+
+`where`, all of which may be left out:
+
+| field | |
+|---|---|
+| `x`, `y`, `z`, `yaw`, `scale`, `height`, `tint`, `fade`, `view` | as a model's above; `scale` 4096 is the file's own size, up to 16 times that |
+| `over` | `true`: the game's field stays, and the scene stands over it: for a statue, or trees around the board. Keep it above the board's top |
+| `sky` | what is behind it: `0xRRGGBB`, or `{above, horizon}`. Black without it |
+| `edge` | how much of the scene fades into the horizon at its rim, 0 to 100 percent of the way there. Without it 25 for one that is wide and flat, a landscape, and 0 for any other: a scene with a sky of its own in the file says `edge = 0` if its rim is dark |
+| `light` | `false`: the colours as they are in the file, for light that is painted on. Else there is light from above |
+| `behind` | `true`: everything of the game's is drawn over it, as over its own field, whatever stands between |
+| `table`, `depth` | the entry of the drawing order it goes to; without it before all of the 3D scene, or in `view = "screen"` in front of it |
+
+It follows the game: it comes up and darkens with the field. What blends in it (water, glass) hides nothing: a monster behind it is drawn over it. What `fade`
+makes thin does hide what is behind. The lines of the zones are the game's field's: when the player picks a zone from above, only the cursor tells
+where it is, so draw some on your ground.
+
+**Where it is not shown.** Scenes are in the OpenGL picture only, at Internal 2x and up, with Video > 3D models on the GPU on (off on macOS at first). Else the
+player sees the game's own field, with nothing for the script to do; one that wants something else there asks `shown()` and draws a model of a
+[record](#the-record). The game itself never knows: what it computes, a save state and a replay are the same with and without it. A loaded state has the scene
+again, from the file of that name.
+
+**From C.** `ModelService_LoadScene(owner, bytes, size, why, sizeof(why))`, `ModelService_ScenePose(&pose)`, `ModelService_DrawScene(owner, scene, &pose)`,
+`ModelService_SceneShown(why, sizeof(why))` and `ModelService_Free`, in `pc/models/model_service.h`, with the owner that `ModelService_Owner("mod-id")` gives.
 
 **Pictures among them.** A flat picture is drawn with the models, behind and before them by its depth:
 

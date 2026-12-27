@@ -58,6 +58,7 @@ void MemoriesLuaModels_Install(void)
         ModelService_Save, ModelService_Restore, ModelService_Play, ModelService_Seek, ModelService_Speed, ModelService_RowFrames,
         ModelService_Animation, ModelService_Sounds, ModelService_ReadRecord, ModelService_Begin, ModelService_End,
         ModelService_Draw, ModelService_Bounds, ModelService_Settle, ModelService_Body, ModelService_Parts, ModelService_Project,
-        ModelService_DrawPicture, ModelService_Effect, ModelService_EffectState, ModelService_EffectEnd, lent, field, sine, cosine};
+        ModelService_DrawPicture, ModelService_Effect, ModelService_EffectState, ModelService_EffectEnd, lent, field, sine, cosine,
+        ModelService_LoadScene, ModelService_DrawScene, ModelService_SceneShown};
     MemoriesLuaModels_Set(&models);
 }

@@ -1,5 +1,6 @@
 /* yfm.model: lua_model.h. Every number a script gives is checked here, before the service or the game sees it. */
 #include "lua_model.h"
+#include "pc/platform/paths.h"
 #include "pc/third_party/lua/lua.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,6 +9,9 @@
 #define MODELS MODEL_SERVICE_MODELS_EACH
 #define PICTURES MODEL_SERVICE_PICTURES_EACH
 #define FIRST_PICTURE 33
+#define SCENES MODEL_SERVICE_SCENES_EACH
+#define FIRST_SCENE 65
+#define SCENE_FILE_MOST (64u << 20) /* as pc/models/glb.h */
 #define PICTURE_W 256
 #define PICTURE_H 224
 #define RECORD_SECTORS 276
@@ -34,6 +38,12 @@ typedef struct {
     unsigned char *texels; /* and 256 colors after them */
 } Picture;
 
+/* A .glb file of the mod's. A loaded state does not touch it: there is nothing of the game in it. */
+typedef struct {
+    int handle;
+    char file[FILE_NAME];
+} Scene;
+
 /* A model as a save state has it, 4 bytes each. */
 typedef struct {
     int32_t number;
@@ -42,6 +52,12 @@ typedef struct {
     char file[FILE_NAME];
 } Kept;
 #define KEPT_MARK "YFMM"
+/* And a .glb file, in a block of its own after the models': the name alone, the file is read again. */
+typedef struct {
+    int32_t number;
+    char file[FILE_NAME];
+} KeptScene;
+#define KEPT_SCENES_MARK "YFMG"
 
 typedef struct Script {
     struct Script *next;
@@ -50,6 +66,7 @@ typedef struct Script {
     int owner, keep_view;
     Model models[MODELS];
     Picture pictures[PICTURES];
+    Scene scenes[SCENES];
     Kept kept[MODELS];
     int kept_count;
 } Script;
@@ -166,6 +183,8 @@ static Model *model_at(lua_State *L, int index)
 {
     Script *s = script_of(lua_of(L));
     const int number = whole_at(L, index, "model", -0x7FFFFFFF, 0x7FFFFFFF);
+    if (s && number >= FIRST_SCENE && number < FIRST_SCENE + SCENES && s->scenes[number - FIRST_SCENE].handle)
+        luaL_error(L, "model %d is a .glb file, which is drawn and nothing else: it has no rows, no parts and no attack", number);
     if (!s || number < 1 || number > MODELS || !s->models[number - 1].handle)
         luaL_error(L, "there is no model %d: it was never loaded, or was freed, or a save state was loaded that did not have it "
                       "(keep the numbers in yfm.state)", number);
@@ -348,6 +367,146 @@ static int named(const MemoriesLuaHost *host, const char *name, int *file, char 
     return place;
 }
 
+/* --- .glb files ----------------------------------------------------------- */
+
+static int is_scene(const char *name)
+{
+    const size_t length = strlen(name);
+    const char *end = name + (length < 4 ? 0 : length - 4);
+    return length > 4 && end[0] == '.' && (end[1] | 32) == 'g' && (end[2] | 32) == 'l' && (end[3] | 32) == 'b';
+}
+
+/* The mod's file into the service: its handle there, or 0 and why. With one, `why` has what of the file is not shown. */
+static int read_scene(const Script *s, const char *file, char *why, size_t why_size)
+{
+    const MemoriesLuaHost *host = MemoriesLua_Host(s->lua);
+    size_t size = 0, room = 1u << 20, got = 0;
+    unsigned char *bytes, *more;
+    void *handle;
+    int scene;
+    if (strlen(file) >= FILE_NAME || !Paths_Contained(file) || !host->open_asset || !host->read_data || !(handle = host->open_asset(host->context, file))) {
+        snprintf(why, why_size, "the mod has no file %.80s%s", file, strlen(file) >= FILE_NAME ? " (a name has up to 63 letters here)" : "");
+        return 0;
+    }
+    bytes = malloc(room);
+    while (bytes && size <= SCENE_FILE_MOST && (got = host->read_data(host->context, handle, bytes + size, room - size)) > 0) {
+        size += got;
+        if (size < room) continue;
+        if (!(more = realloc(bytes, room *= 2))) free(bytes);
+        bytes = more;
+    }
+    if (host->close_data) host->close_data(host->context, handle);
+    if (!bytes) {
+        snprintf(why, why_size, "no memory left for %.80s", file);
+        return 0;
+    }
+    {
+        char text[400] = "it is larger than 64 MB";
+        scene = size > SCENE_FILE_MOST ? 0 : s->service->load_scene(s->owner, bytes, (uint32_t)size, text, (int)sizeof(text));
+        if (scene && !text[0]) why[0] = '\0';
+        else snprintf(why, why_size, scene ? "%.80s: left out: %s" : "%.80s: %s", file, text);
+    }
+    free(bytes);
+    return scene;
+}
+
+static int scene_load(lua_State *L, const char *name)
+{
+    Script *s = mine(L);
+    const MemoriesLuaHost *host = MemoriesLua_Host(s->lua);
+    char why[512];
+    int i = 0, handle;
+    while (i < SCENES && s->scenes[i].handle) i++;
+    if (i == SCENES) return refused(L, "a script has 8 .glb files at once");
+    MemoriesLua_ChargeBytes(L, COST_LOAD * 16);
+    if (!(handle = read_scene(s, name, why, sizeof(why)))) return refused(L, why);
+    s->scenes[i].handle = handle;
+    memcpy(s->scenes[i].file, name, strlen(name) + 1); /* read_scene has seen to its length */
+    if (why[0] && host->log) host->log(host->context, why);
+    lua_pushinteger(L, FIRST_SCENE + i);
+    if (!why[0]) return 1;
+    lua_pushlstring(L, why, strlen(why));
+    return 2;
+}
+
+/* The script's .glb file of that number, NULL for a number of another kind. */
+static Scene *scene_of(lua_State *L, int index)
+{
+    Script *s = script_of(lua_of(L));
+    const int number = whole_at(L, index, "model", -0x7FFFFFFF, 0x7FFFFFFF);
+    if (number < FIRST_SCENE) return NULL;
+    if (!s || number >= FIRST_SCENE + SCENES || !s->scenes[number - FIRST_SCENE].handle)
+        luaL_error(L, "there is no model %d: it was never loaded, or was freed", number);
+    return &s->scenes[number - FIRST_SCENE];
+}
+
+static void scene_pose_at(lua_State *L, int index, ScenePose *pose)
+{
+    memset(pose, 0, sizeof(*pose)); /* as ModelService_ScenePose */
+    pose->scale = pose->height = MODEL_ONE;
+    pose->tint = 0x808080;
+    pose->light = 1;
+    pose->sky = pose->horizon = pose->edge = -1;
+    pose->table = MODEL_TABLE_SCENE;
+    pose->depth = MODEL_OWN_DEPTH;
+    if (lua_isnoneornil(L, index)) return;
+    luaL_checktype(L, index, LUA_TTABLE);
+    for (lua_pushnil(L); lua_next(L, index); lua_pop(L, 1)) {
+        const char *key = key_of(L);
+        if (!strcmp(key, "x")) pose->x = whole_at(L, -1, key, -PLACE_MOST, PLACE_MOST);
+        else if (!strcmp(key, "y")) pose->y = whole_at(L, -1, key, -PLACE_MOST, PLACE_MOST);
+        else if (!strcmp(key, "z")) pose->z = whole_at(L, -1, key, -PLACE_MOST, PLACE_MOST);
+        else if (!strcmp(key, "yaw")) pose->yaw = whole_at(L, -1, key, -PLACE_MOST, PLACE_MOST) & (MODEL_ONE - 1);
+        else if (!strcmp(key, "scale")) pose->scale = whole_at(L, -1, key, 0, 0xFFFF);
+        else if (!strcmp(key, "height")) pose->height = whole_at(L, -1, key, 0, 0x7FFF);
+        else if (!strcmp(key, "tint")) pose->tint = (uint32_t)whole_at(L, -1, key, 0, 0xFFFFFF);
+        else if (!strcmp(key, "fade")) pose->fade = whole_at(L, -1, key, 0, 255);
+        else if (!strcmp(key, "view")) pose->view = view_of(L, -1);
+        else if (!strcmp(key, "table")) pose->table = table_at(L, -1);
+        else if (!strcmp(key, "depth")) pose->depth = whole_at(L, -1, key, 0, 0xFFFF);
+        else if (!strcmp(key, "edge")) pose->edge = whole_at(L, -1, key, 0, 100);
+        else if (!strcmp(key, "over")) pose->over = lua_toboolean(L, -1);
+        else if (!strcmp(key, "behind")) pose->behind = lua_toboolean(L, -1);
+        else if (!strcmp(key, "light")) pose->light = lua_toboolean(L, -1);
+        else if (strcmp(key, "sky")) luaL_error(L, "the place of a .glb file has no \"%s\"", key);
+        else if (!lua_istable(L, -1)) pose->sky = whole_at(L, -1, key, 0, 0xFFFFFF);
+        else { /* {above, at the horizon} */
+            lua_rawgeti(L, -1, 1);
+            pose->sky = whole_at(L, -1, key, 0, 0xFFFFFF);
+            lua_rawgeti(L, -2, 2);
+            pose->horizon = whole_at(L, -1, key, 0, 0xFFFFFF);
+            lua_pop(L, 2);
+        }
+    }
+}
+
+/* yfm.model.draw(a .glb file's number[, where]): whether it has its place in this frame. */
+static int scene_draw(lua_State *L, const MemoriesLuaModels *service, const Scene *scene)
+{
+    ScenePose pose;
+    int drawn;
+    scene_pose_at(L, 2, &pose);
+    drawn = in_pass(L, service, pose.view);
+    if (drawn) {
+        inside++;
+        drawn = service->draw_scene(script_of(lua_of(L))->owner, scene->handle, &pose);
+        leave_service();
+    }
+    lua_pushboolean(L, drawn);
+    return 1;
+}
+
+/* yfm.model.shown(): whether the picture draws .glb files as it is now; else false and why not. */
+static int model_shown(lua_State *L)
+{
+    char why[160] = "";
+    const int shown = ready(L)->scene_shown(why, (int)sizeof(why));
+    lua_pushboolean(L, shown);
+    if (shown) return 1;
+    lua_pushlstring(L, why, strlen(why));
+    return 2;
+}
+
 /* yfm.model.load(card, a "models" name or a file of the mod's[, "attack" or "defense"]): a model, or nil and why. */
 static int model_load(lua_State *L)
 {
@@ -358,6 +517,7 @@ static int model_load(lua_State *L)
     Script *s = mine(L);
     Model *m = s->models;
     int model, handle, number;
+    if (name && is_scene(name)) return scene_load(L, name);
     while (m < s->models + MODELS && m->handle) m++;
     if (m == s->models + MODELS) return refused(L, "a script has 12 models at once");
     MemoriesLua_ChargeBytes(L, COST_LOAD * 16);
@@ -454,7 +614,11 @@ static int model_card_picture(lua_State *L)
 static int model_free(lua_State *L)
 {
     const MemoriesLuaModels *service = ready(L);
-    if (whole_at(L, 1, "model", -0x7FFFFFFF, 0x7FFFFFFF) >= FIRST_PICTURE) {
+    Scene *scene = scene_of(L, 1);
+    if (scene) {
+        service->free(script_of(lua_of(L))->owner, scene->handle);
+        memset(scene, 0, sizeof(*scene));
+    } else if (whole_at(L, 1, "model", -0x7FFFFFFF, 0x7FFFFFFF) >= FIRST_PICTURE) {
         Picture *p = picture_at(L, 1);
         service->free(script_of(lua_of(L))->owner, p->handle);
         free(p->texels);
@@ -477,7 +641,8 @@ static int model_has(lua_State *L)
     const int number = whole_at(L, 1, "model", -0x7FFFFFFF, 0x7FFFFFFF), picture = number >= FIRST_PICTURE;
     const int place = number - (picture ? FIRST_PICTURE : 1);
     (void)service;
-    lua_pushboolean(L, s && place >= 0 && (picture ? place < PICTURES && s->pictures[place].handle : place < MODELS && s->models[place].handle));
+    if (number >= FIRST_SCENE) lua_pushboolean(L, s && number < FIRST_SCENE + SCENES && s->scenes[number - FIRST_SCENE].handle);
+    else lua_pushboolean(L, s && place >= 0 && (picture ? place < PICTURES && s->pictures[place].handle : place < MODELS && s->models[place].handle));
     return 1;
 }
 
@@ -650,7 +815,12 @@ static int model_field(lua_State *L)
     lua_pushboolean(L, ready(L)->field());
     return 1;
 }
-static int model_draw(lua_State *L) { return draw_or_measure(L, 1); }
+static int model_draw(lua_State *L)
+{
+    const MemoriesLuaModels *service = ready(L);
+    const Scene *scene = scene_of(L, 1);
+    return scene ? scene_draw(L, service, scene) : draw_or_measure(L, 1);
+}
 static int model_bounds(lua_State *L) { return draw_or_measure(L, 0); }
 
 static int model_settle(lua_State *L)
@@ -852,11 +1022,25 @@ int MemoriesLuaModel_Pack(MemoriesLua *lua, unsigned char *out, size_t room)
     const Script *s = script_of(lua);
     Kept kept[MODELS];
     const int32_t count = s ? keep(s, kept) : 0;
-    if (!count) return 1;
-    if (room < 8 + (size_t)count * sizeof(*kept)) return 0;
+    int32_t scenes = 0;
+    for (int i = 0; s && i < SCENES; i++) scenes += s->scenes[i].handle != 0;
+    if (!count && !scenes) return 1;
+    if (room < 8 + (size_t)count * sizeof(*kept) + (scenes ? 8 + (size_t)scenes * sizeof(KeptScene) : 0)) return 0;
     memcpy(out, KEPT_MARK, 4);
     memcpy(out + 4, &count, 4);
     memcpy(out + 8, kept, (size_t)count * sizeof(*kept));
+    if (!scenes) return 1;
+    out += 8 + (size_t)count * sizeof(*kept);
+    memcpy(out, KEPT_SCENES_MARK, 4);
+    memcpy(out + 4, &scenes, 4);
+    out += 8;
+    for (int i = 0; i < SCENES; i++) {
+        KeptScene one = {FIRST_SCENE + i, ""};
+        if (!s->scenes[i].handle) continue;
+        memcpy(one.file, s->scenes[i].file, sizeof(one.file));
+        memcpy(out, &one, sizeof(one));
+        out += sizeof(one);
+    }
     return 1;
 }
 
@@ -896,15 +1080,45 @@ static int bring_back(Script *s, const MemoriesLuaModels *service, const Kept *f
     return 1;
 }
 
+/* The .glb files that the script had when the state was made: those it still has stay as they are, the others are read again. */
+static void scenes_back(Script *s, const KeptScene *kept, int count)
+{
+    const MemoriesLuaHost *host = MemoriesLua_Host(s->lua);
+    for (int i = 0; i < SCENES; i++) {
+        Scene *scene = &s->scenes[i];
+        const KeptScene *one = NULL;
+        char why[512], text[640];
+        for (int k = 0; k < count; k++) if (kept[k].number == FIRST_SCENE + i && memchr(kept[k].file, 0, FILE_NAME)) one = &kept[k];
+        if (scene->handle && one && !strcmp(scene->file, one->file)) continue;
+        if (scene->handle) s->service->free(s->owner, scene->handle);
+        memset(scene, 0, sizeof(*scene));
+        if (!one) continue;
+        if ((scene->handle = read_scene(s, one->file, why, sizeof(why))) != 0) {
+            memcpy(scene->file, one->file, FILE_NAME);
+            continue;
+        }
+        snprintf(text, sizeof(text), "model %d of the save state could not be loaded again: %s", (int)one->number, why);
+        if (host->log) host->log(host->context, text);
+    }
+}
+
 void MemoriesLuaModel_Restore(MemoriesLua *lua, const unsigned char *from, size_t size)
 {
+    KeptScene kept_scenes[SCENES];
+    int32_t scenes = 0;
     const MemoriesLuaModels *service = service_of(lua);
     int32_t count = 0;
     char why[256];
     Script *s = script_of(lua);
     if (from && size >= 8 && !memcmp(from, KEPT_MARK, 4)) memcpy(&count, from + 4, 4);
     if (count < 0 || count > MODELS || (size_t)count * sizeof(Kept) > (size > 8 ? size - 8 : 0)) count = 0;
-    if (!service || (!s && !count)) return;
+    if (from && size >= 8 && !memcmp(from, KEPT_MARK, 4)) {
+        const size_t at = 8 + (size_t)count * sizeof(Kept);
+        if (size - at >= 8 && !memcmp(from + at, KEPT_SCENES_MARK, 4)) memcpy(&scenes, from + at + 4, 4);
+        if (scenes < 0 || scenes > SCENES || (size_t)scenes * sizeof(KeptScene) > (scenes ? size - at - 8 : 0)) scenes = 0;
+        if (scenes) memcpy(kept_scenes, from + at + 8, (size_t)scenes * sizeof(KeptScene));
+    }
+    if (!service || (!s && !count && !scenes)) return;
     if (!s) { /* a new process: the script has loaded none yet */
         if (!(s = calloc(1, sizeof(*s)))) return;
         s->lua = lua;
@@ -916,6 +1130,7 @@ void MemoriesLuaModel_Restore(MemoriesLua *lua, const unsigned char *from, size_
     if (from) {
         s->kept_count = count;
         if (count) memcpy(s->kept, from + 8, (size_t)count * sizeof(Kept));
+        scenes_back(s, kept_scenes, scenes);
     }
     if (passing == s) passing = NULL;
     for (int i = 0; i < MODELS; i++) file_done(s, &s->models[i]);
@@ -975,6 +1190,7 @@ const luaL_Reg MemoriesLuaModel_Functions[] = {
     {"record", model_record},
     {"seek", model_seek},
     {"settle", model_settle},
+    {"shown", model_shown},
     {"sounds", model_sounds},
     {"speed", model_speed},
     {NULL, NULL}
