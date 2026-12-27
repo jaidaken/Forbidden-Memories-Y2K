@@ -44,6 +44,11 @@ local scenes = {}
 function frame()
     local say = yfm.files.read("say")
     if not say or say == "" or not yfm.model.field() then return end
+    if say:sub(1, 6) == "twice " then -- a model of the disc's, drawn twice in each frame, before the scene and after it
+        say = say:sub(7)
+        if not twice then twice = assert(yfm.model.load(1)) yfm.model.play(twice, "attack") end
+        yfm.model.draw(twice, { stand = true, x = 0, z = 60, scale = 900 })
+    end
     if say:sub(1, 5) == "free " then -- all but those to be drawn
         for other, scene in pairs(scenes) do yfm.model.free(scene) scenes[other] = nil end
         say = say:sub(6)
@@ -57,6 +62,7 @@ function frame()
         end
         yfm.model.draw(scenes[name], where)
     end
+    if twice then yfm.model.draw(twice, { stand = true, x = 60, z = -60, scale = 900 }) end
 end
 """
 
@@ -238,6 +244,23 @@ def the_rest(arguments, expect, frame):
             expect(name == "floor" or part >= 0.99, f"scene {number}, {name}.glb in the last one's place: {part:.1%} of the middle is the wall")
         expect("script error" not in run.log(), "the script ended as it changed scenes")
 
+    # A model that is drawn twice in a frame goes on after a load as it would have, and a scene drawn between the two changes nothing.
+    moves = []
+    for name, scene in (("twice-alone", "wall.glb scale=0"), ("twice-with", "wall.glb z=420")):
+        with Run(arguments, name, {}, monsters=False) as run:
+            run.say("twice " + scene, 20)
+            state = run.game.save("twice.state")
+            seen = []
+            for again in range(2):
+                for _ in range(8):
+                    run.game.step(3)
+                    seen.append(run.game.hash())
+                run.game.load(state)
+            expect(seen[:8] == seen[8:] and len(set(seen)) > 4, f"{name}: the model does not go on after a load as it did: {[a == b for a, b in zip(seen[:8], seen[8:])]}")
+            expect("script error" not in run.log(), f"{name}: the script ended")
+            moves.append(seen)
+    expect(moves[0] == moves[1], "a scene drawn between two drawings of a model changes the model")
+
     # A state, in the same game and in another.
     with Run(arguments, "state", {}) as run:
         run.say(CASES["before the monsters"][0], 8)
@@ -345,6 +368,10 @@ def main():
         cards = share(run.game.shot("cards.ppm"))
         run.say(CASES["before the monsters"][0], 8)
         hidden = share(run.game.shot("cards-hidden.ppm"))
+        run.say(CASES["on the ground"][0], 8)
+        rows = Picture(run.game.shot("shadows.ppm")).rows(MIDDLE)
+        shaded = sum(r == b and not g and 16 < r < 250 for row in rows for r, g, b in zip(row[::3], row[1::3], row[2::3]))
+        expect(shaded > 100, f"the cards' shadows are not on the ground: {shaded} pixels of it are darker")
         expect(0.5 < cards < 0.995 and hidden == 1, f"cards before the wall: {cards:.2%} of the middle is the wall; behind it: {hidden:.2%}")
 
     if not arguments.quick:
