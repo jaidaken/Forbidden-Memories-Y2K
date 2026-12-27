@@ -16,6 +16,20 @@
 static char root[SCRATCH_MAX], user[SCRATCH_MAX + 32], settings[SCRATCH_MAX + 64];
 static const char *self;
 
+/* chdir on a UTF-8 path: Windows' narrow call reads it in the ANSI code page, which the folder with odd letters of
+ * tools/pc/test_path_layout.py does not survive. */
+static int change_dir(const char *path)
+{
+#ifdef _WIN32
+    wchar_t *wide = Memories_Utf8ToWide(path);
+    int result = wide ? _wchdir(wide) : -1;
+    free(wide);
+    return result;
+#else
+    return chdir(path);
+#endif
+}
+
 static void text_file(const char *path, const char *text)
 {
     FILE *file = fopen(path, "w");
@@ -157,7 +171,7 @@ int main(int argc, char **argv)
 
     /* What builds before the user directory left in ./saves: carried over, and the player's. */
     snprintf(path, sizeof(path), "%s/old", root);
-    assert(!mkdir(path, 0777) && !chdir(path) && !mkdir("saves", 0777));
+    assert(!mkdir(path, 0777) && !change_dir(path) && !mkdir("saves", 0777));
     text_file("saves/settings.txt", "volume=40\n");
     place("carried over");
     next("an old build's settings in ./saves", 1, -1, 1);
@@ -165,7 +179,7 @@ int main(int argc, char **argv)
     text_file("saves/settings.txt", "internal_scale=4\n");
     place("carried over with a scale");
     next("an old build's settings in ./saves, with 4x", 4, 4, 1);
-    assert(!remove("saves/settings.txt") && !chdir(root));
+    assert(!remove("saves/settings.txt") && !change_dir(root));
 #ifndef _WIN32
     if (geteuid()) { /* root reads it all the same */
         place("cannot be looked at");
