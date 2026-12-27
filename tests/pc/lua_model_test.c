@@ -1051,7 +1051,22 @@ static void scenes(void)
     frames(1);
     well();
     assert(scenes_held() == 2 && scene_loads == 4);
-    /* A name that is not its number's, as only a damaged state has, and more than there is room for. */
+    /* A damaged state: eight names with no end (the sanitizers see who reads on), and numbers that are not theirs. */
+    {
+        static unsigned char whole[sizeof(kept)];
+        unsigned char *at = (unsigned char *)kept;
+        const int32_t eight = 8;
+        memcpy(whole, kept, sizeof(kept));
+        while (memcmp(at, "YFMG", 4)) at++;
+        memcpy(at + 4, &eight, 4);
+        memset(at + 8, 'x', 8 * (4 + 64));
+        script("yfm.state = {}");
+        load_state();
+        well();
+        assert(!scenes_held());
+        memcpy(kept, whole, sizeof(kept));
+    }
+    /* More than there is room for. */
     script("yfm.state = {} function init() end local n = 0 function frame() n = n + 1 if n == 1 then for i = 4, 9 do yfm.model.load('n' .. i .. '.glb') end yfm.model.load('large.glb') end end");
     frames(1);
     assert(scenes_held() == 7);

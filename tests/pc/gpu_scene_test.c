@@ -118,6 +118,9 @@ int main(void)
     CHECK(living == 7);
     weight = 193u << 20;
     CHECK(!ModelService_LoadScene(3, "g", 1, why, sizeof(why)) && strstr(why, "192 MB") && living == 7);
+    weight = 100u << 20; /* one of them fits, and not another */
+    CHECK((i = ModelService_LoadScene(3, "g", 1, NULL, 0)) != 0 && !ModelService_LoadScene(3, "g", 1, why, sizeof(why)) && strstr(why, "192 MB"));
+    GpuScene_Free(3, i);
     weight = 1000;
     GpuScene_FreeOwner(4);
     CHECK(!living);
@@ -209,6 +212,25 @@ int main(void)
     CHECK(GpuScene_Free(3, handles[1]) && !GpuScene_Pose(data)); /* gone since */
     handles[1] = ModelService_LoadScene(3, "g", 1, NULL, 0);
     CHECK(!GpuScene_Pose(data)); /* another is in its place */
+
+    /* The game's count of frames past the 24 bits that a marker has; and the same frame twice, as a loaded state goes back to it. */
+    pose_of(&pose);
+    for (i = 1; i <= 2; i++) {
+        pose.x = i;
+        frame_begins();
+        CHECK(place(3, handles[0], 0x1000014, &pose) && finish(0x1000014, all) && marker(&m.scene[4095], 0x14));
+    }
+    data[0] = (uint32_t)GPU_SCENE_DRAW << 16, data[1] = 0x14;
+    CHECK((made = GpuScene_Pose(data)) != NULL && made->place[0][3] == 2);
+    /* Half of the field still to come, in a light of one, a half and none. */
+    pose.sky = 0xFFFFFF, pose.horizon = 0x808080;
+    frame_begins();
+    CHECK(GpuScene_Place(3, handles[0], 21, &pose, 256, 128, 0, 128, address(&m.scene[4095])));
+    finish(21, all);
+    data[1] = 21;
+    made = GpuScene_Pose(data);
+    CHECK(made && made->fade > 0.49f && made->fade < 0.51f);
+    CHECK(made && made->sky[0] == 1 && made->sky[1] == 0.5f && made->sky[2] == 0 && made->horizon[1] > 0.25f && made->horizon[1] < 0.26f);
 
     /* Eight in a frame; and no room: no marker at all, and nothing changed. */
     pose_of(&pose);
