@@ -415,9 +415,7 @@ static void scene_draw(const uint32_t *data)
         state.clip_x2 -= 2 * wide[target].margin;
         wide[target].drawn++;
     }
-    if (p->apart) {
-        scene_now = scene_on = 0;
-    } else if (!p->behind) { /* a backdrop leaves another's depths as they are */
+    if (!p->behind && !p->apart) { /* those two leave another's depths as they are */
         scene_on = 1;
         scene_now = SCENE_GROUND;
         scene_ground = scene_mark_count - 1;
@@ -467,7 +465,8 @@ static void scene_batch(int reading)
 static const GLenum scene_depth_only[1] = {GL_DEPTH_ATTACHMENT};
 
 /* The target of the flush's next runs is bound: its depth is made ready as the pass begins, if a scene is among them. Only
- * where scenes are drawn: the target is all of VRAM, most of which a frame does not touch, and a clear of it whole has a tile
+ * where scenes are drawn, and nothing is tested elsewhere: all that the scene's table has is drawn in one drawing area, which is
+ * the scene's too. The target is all of VRAM, most of which a frame does not touch, and a clear of it whole has a tile
  * GPU go through all of it, the picture's pixels, too (on a Galaxy A22 with 60,000 triangles 26.9 ms a frame against 20.8). */
 static void scene_bound(size_t from, int origin_x, int origin_y)
 {
@@ -629,27 +628,69 @@ static void scene_parts(const GlbScene *s, const GlScene *g, const SceneMark *m,
     free(far_off);
 }
 
+/* A mark's camera in a target: the middle of its picture into `view`, and from the scene's units to the eye. */
+static void scene_camera(const SceneMark *m, int target, float rows[3][4], float view[4])
+{
+    const GpuScenePose *p = &m->pose;
+    const int smooth = target < 0 ? picture_ms_fbo != 0 : wide[target].ms_fbo != 0;
+    const float shift = smooth ? 0.0f : 0.5f / (float)scale; /* the picture's polygons are moved half a pixel, too (triangle) */
+    int i, k;
+    view[0] = p->h;
+    scene_middle(m, target, view + 1);
+    view[1] += shift;
+    view[2] += shift;
+    view[3] = 0;
+    for (i = 0; i < 3; i++)
+        for (k = 0; k < 4; k++)
+            rows[i][k] = p->camera[i][0] * p->place[0][k] + p->camera[i][1] * p->place[1][k] + p->camera[i][2] * p->place[2][k] + (k == 3 ? p->camera[i][3] : 0);
+}
+
+/* The parts that do not blend come first: how many. */
+static int scene_opaque(const GlbScene *s)
+{
+    int count = 0;
+    while (count < s->part_count && s->materials[s->parts[count].material].alpha != GLB_BLEND) count++;
+    return count;
+}
+
+/* A scene of another camera has had the depth buffer: the depths of those before it in the list, once more, if something is still
+ * to be tested by them. */
+static void scene_depths_again(const Run *run)
+{
+    const Run *next = run + 1;
+    unsigned generation;
+    int i;
+    while (next < runs + run_count && next->wide == run->wide && !next->depth) next++;
+    glClear(GL_DEPTH_BUFFER_BIT);
+    if (next == runs + run_count || next->wide != run->wide) return;
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    for (i = 0; i < run->scene - 1; i++) {
+        const SceneMark *m = &scene_marks[i];
+        const GlbScene *s = m->pose.behind || m->pose.apart ? NULL : GpuScene_Get(m->pose.slot, &generation, NULL, NULL);
+        float rows[3][4], view[4];
+        if (!s || generation != m->pose.generation) continue;
+        scene_camera(m, run->wide, rows, view);
+        glBindVertexArray_(gl_scenes[m->pose.slot].array);
+        scene_parts(s, &gl_scenes[m->pose.slot], m, (const float (*)[4])rows, view, 0, scene_opaque(s), 0);
+    }
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+}
+
 /* A scene's run, its target and scissor set, `program` in use before and after. */
 static void scene_run_draw(const Run *run)
 {
     const SceneMark *m = &scene_marks[run->scene - 1];
     const GpuScenePose *p = &m->pose;
-    const int smooth = run->wide < 0 ? picture_ms_fbo != 0 : wide[run->wide].ms_fbo != 0;
-    const float shift = smooth ? 0.0f : 0.5f / (float)scale; /* the picture's polygons are moved half a pixel, too (triangle) */
     unsigned generation;
     const GlbScene *s = GpuScene_Get(p->slot, &generation, NULL, NULL);
     const GlScene *g = &gl_scenes[p->slot];
-    float rows[3][4], view[4] = {p->h, 0, 0, 0};
+    float rows[3][4], view[4];
     const int look = !(++scene_looks % MODEL_LOOK); /* for an error of its own, now and then */
-    int i, k, opaque = 0;
+    int opaque;
     if (!s || g->generation != p->generation || generation != p->generation || !scene_depths[run->wide + 1].live) return;
     if (look) models_quiet();
-    scene_middle(m, run->wide, view + 1);
-    view[1] += shift;
-    view[2] += shift;
-    for (i = 0; i < 3; i++)
-        for (k = 0; k < 4; k++)
-            rows[i][k] = p->camera[i][0] * p->place[0][k] + p->camera[i][1] * p->place[1][k] + p->camera[i][2] * p->place[2][k] + (k == 3 ? p->camera[i][3] : 0);
+    scene_camera(m, run->wide, rows, view);
+    opaque = scene_opaque(s);
     if (p->has_sky) {
         const float colors[2][4] = {{p->sky[0], p->sky[1], p->sky[2], 0}, {p->horizon[0], p->horizon[1], p->horizon[2], 0}};
         gl_UseProgram(scene_sky);
@@ -666,7 +707,6 @@ static void scene_run_draw(const Run *run)
     glDepthFunc(GL_LEQUAL);
     glFrontFace(GL_CW); /* the picture is upside down to OpenGL */
     glBindVertexArray_(g->array);
-    while (opaque < s->part_count && s->materials[s->parts[opaque].material].alpha != GLB_BLEND) opaque++;
     if (p->fade < 1.0f) { /* its nearest surfaces first, that only they are seen through */
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
         scene_parts(s, g, m, (const float (*)[4])rows, view, 0, opaque, 0);
@@ -676,6 +716,7 @@ static void scene_run_draw(const Run *run)
     glDepthMask(GL_FALSE);
     scene_parts(s, g, m, (const float (*)[4])rows, view, opaque, s->part_count, 1);
     glDepthMask(GL_TRUE);
+    if (p->apart) scene_depths_again(run);
     glDisable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
     glFrontFace(GL_CCW);

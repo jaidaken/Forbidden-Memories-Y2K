@@ -53,7 +53,7 @@ typedef struct GpuScenePose {
     float edge;           /* the share of its reach that fades, 0 none */
     int has_sky, light, over;
     int behind;           /* a backdrop: it hides nothing, of the game's or of another scene */
-    int apart;            /* another camera than the field's: it has the depth buffer for itself, and nothing is tested after it */
+    int apart;            /* another camera than the field's: it has the depth buffer for itself, and nothing is tested by it */
 } GpuScenePose;
 /* The pose of a marker's data, or NULL when it is gone since (a marker in a loaded state). */
 const GpuScenePose *GpuScene_Pose(const uint32_t data[GPU_SCENE_MARK_WORDS]);

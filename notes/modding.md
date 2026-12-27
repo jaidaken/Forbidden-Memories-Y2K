@@ -4072,8 +4072,9 @@ end
 ```
 
 `examples/mods/lua-scene` is this with an island and its sky. The GPU draws it with a depth for every pixel, so the game's 3D stands *in* it: a monster, a
-card or a shadow behind a column is hidden by it. Measured on a Samsung Galaxy A22 at Internal 4x with ten monsters on the field, a scene
-of 16,310 triangles took 13.4 ms a frame against 13.1 without it: 60 frames a second in both. With 2x anti-aliasing that phone makes 15 against 21.
+card or a shadow behind a column is hidden by it. Measured on a Samsung Galaxy A22 at Internal 4x with ten monsters on the field, scenes
+of 16,000, 65,000 and 108,000 triangles took 13.3 to 13.4 ms a frame against 13.1 without one: 60 frames a second in all. With 2x anti-aliasing that phone makes
+22.6 with a scene and 21.4 without.
 
 - **Size and place.** A metre is 100 units of the field. The middle of the mat is Blender's origin, the ground the cards stand on is height 0, and what is in
   front in Blender (towards -Y) is on the player's side. The cards stand within 1.5 metres to each side and 2 up and down the field.
@@ -4116,7 +4117,9 @@ player sees the game's own field, with nothing for the script to do; one that wa
 [record](#the-record). The game itself never knows: what it computes, a save state and a replay are the same whether it is shown or not.
 
 **Save states.** A file's number is always the same, so it may be in a `local`, as above, or in `yfm.state`. Loading a state takes no file away from the script.
-One that the script had when the state was made and does not have now, let go since or in a new run, is read again, if there is room for it beside those it has.
+One that the script had when the state was made and does not have now, let go since or in a new run, is read again. A file that the state did not have stays until the script needs its place: once the script has 8, or
+the mods' 192 MB are full, the one drawn longest ago makes room, but never one that was drawn or loaded since that load. So a script that keeps a number of its own
+beside `yfm.state` asks `has`, or calls `load` again, which costs nothing for a file that is there.
 
 **From C.** `ModelService_LoadScene(owner, bytes, size, why, sizeof(why))`, `ModelService_ScenePose(&pose)`, `ModelService_DrawScene(owner, scene, &pose)`,
 `ModelService_SceneShown(why, sizeof(why))` and `ModelService_Free`, in `pc/models/model_service.h`, with the owner that `ModelService_Owner("mod-id")` gives.

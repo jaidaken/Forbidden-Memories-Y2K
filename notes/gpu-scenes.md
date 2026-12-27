@@ -46,7 +46,9 @@ target, cleared where the scenes are drawn, and invalidated again at the end, so
 that a tile GPU neither loads nor stores it. Not cleared whole: the target is all
 of VRAM at the scale, and a clear has the GPU go through every tile of it. A
 flush in the middle of a list keeps it. A widescreen target has its own. A scene
-with `behind` is drawn before the others, and its depths are cleared after it.
+with `behind` is drawn before the others, and its depths are cleared after it. One
+of another camera (`view = "screen"`) has the buffer to itself, and the depths of
+those before it are drawn again if anything is still to be tested by them.
 The depth goes from 32 to 65,536 units, in 24 bits.
 
 It is as large as the picture it belongs to: 4096x2048 at 4x, 32 MB; times the
@@ -93,8 +95,9 @@ its reach, else its end would be a line against the sky.
 The format is glTF 2.0; what is taken, left out and refused is at the top of
 `glb.h`. The file comes from anyone, so `Glb_Read` holds it to its limits before
 it asks for memory, counts what the nodes show before it is made, and bounds the
-work, too: every primitive gone to counts, also one that is left out, and no more
-than 256 members of an object are looked through. Every accessor and index is
+work, too, with one budget (`WORK_MOST`): what is gone through of the file's
+numbers, objects and images counts each time, so nothing long can be gone to over
+and over. Every accessor and index is
 checked against what it reads. It has a JSON reader of its own: `json.c` takes
 whole numbers only, which the manifests' signature relies on. Colours are linear
 in the format and are turned into the screen's, as the picture multiplies there.
@@ -111,21 +114,19 @@ memory.
 
 ## What it costs
 
-On a Galaxy A22 (Mali-G52), ten monsters on the field, game and present:
+On a Galaxy A22 (Mali-G52), ten monsters on the field, Internal 4x:
 
-| | without a scene | with 16,310 triangles |
+| | without a scene | with one |
 |---|---|---|
-| 4x | 13.1 ms, 60 frames a second | 13.4 ms, 60 |
-| 4x with HD packs | 19.2 ms, 49 | 18.4 ms, 51 (the game's field has a pack's images, the scene has not) |
-| 4x and 2x anti-aliasing | 45.8 ms, 21 | 66.5 ms, 15 |
+| 16,000, 65,000 and 108,000 triangles | 13.1 ms game and present, 60 frames a second | 13.3 to 13.4 ms, 60 |
+| 2x anti-aliasing | 21.4 frames a second | 22.6 |
+| HD packs | 44 to 50 frames a second | 60 (the game's field has a pack's images, the scene has not) |
 
-Anti-aliasing at 4x is too much for such a phone with or without a scene: its
-picture is a multisampled renderbuffer of all of VRAM that a blit resolves, so
-every sample goes out to memory and back. These numbers are with the depth
-cleared whole, as it was then; with it cleared where the scene is, they were not
-measured yet. What would take the samples out of memory altogether is
-`GL_EXT_multisampled_render_to_texture`, which that phone has: for the picture and
-the depth together, as one cannot have it without the other.
+With anti-aliasing it was 15 while the depth was cleared whole. That it is slow
+with or without a scene is the picture's own: a multisampled renderbuffer of all
+of VRAM that a blit resolves, so every sample goes out to memory and back.
+`GL_EXT_multisampled_render_to_texture`, which that phone has, would keep them in
+the tiles; it would take the picture and the depth together.
 
 ## Looking at it
 

@@ -59,7 +59,7 @@ function frame()
         scenes[name] = scenes[name] or assert(yfm.model.load(name))
         local where = {}
         for key, value in rest:gmatch("(%w+)=(%S+)") do
-            if value == "true" or value == "false" then where[key] = value == "true" else where[key] = tonumber(value) end
+            if value == "true" or value == "false" then where[key] = value == "true" else where[key] = tonumber(value) or value end
         end
         yfm.model.draw(scenes[name], where)
     end
@@ -78,6 +78,8 @@ CASES = {
     "on the ground": ("floor.glb", 0.1, 0.8),
     "with a backdrop after it": ("wall.glb z=-190; post.glb z=300 over=true behind=true", 0.99, 1),
     "with a backdrop before it": ("post.glb z=300 over=true behind=true; wall.glb z=-190", 0.99, 1),
+    "with a near backdrop before it": ("post.glb z=-250 over=true behind=true; wall.glb z=420", 0.2, 0.9),
+    "beside a picture of the screen's": ("wall.glb z=-190; post.glb view=screen x=-560 scale=400 depth=300", 0.99, 1),
     "at an entry of the table": ("wall.glb z=420 scale=300 depth=20", 0, 0.1),
     "far off": ("wall.glb z=420 scale=300", 0, 0.1),
     "far off, over the field": ("wall.glb z=420 scale=300 over=true", 0, 0.1),

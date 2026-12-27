@@ -3945,6 +3945,8 @@ static void set_samples(int wanted)
     picture_resolve_all(); /* the picture carries on from its texture */
     free_multisampled(&picture_ms_fbo, &picture_ms_buffer);
     samples = samples_given = given;
+    scene_lapsed = 0; /* the player chose another: what had no room may have it now */
+    scene_lapse();
     if (!samples || scale < 2) return;
     picture_ms_fbo = make_multisampled_fitting(SOFT_GPU_WIDTH * scale, SOFT_GPU_HEIGHT * scale, &picture_ms_buffer);
     if (!picture_ms_fbo) {
