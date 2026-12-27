@@ -60,6 +60,7 @@ static uint16_t *model_order;   /* the flush's triangles, as numbers of their me
 static size_t model_order_count, model_order_room;
 static GLuint model_pose_texture, model_order_buffer;
 static ModelProgram model_program, model_plain, model_check;
+static int model_plain_refused; /* in this context: it did not draw the sample as it should (models_try) */
 static unsigned model_flushes;
 static int check_forgotten;
 static unsigned model_bank_stamps[SOFT_GPU_BANKS]; /* SoftGpu_BankStamp as each layer took its bank whole */
@@ -628,9 +629,38 @@ static void model_check_row(int row)
     model_stats.wrong_texels += wrong[2];
 }
 
+/* The sample's first triangle drawn by `p` into the 16 x 16 target bound,
+ * from a bank of the one colour `texel` lit by `light`: whether the pixel in
+ * its middle is another than the console's. */
+static int model_try_pixel(const ModelProgram *p, const GlModelMesh *g, int texel, uint32_t light)
+{
+    uint8_t pixel[4] = {0};
+    int want[3], i, wrong = 0;
+    model_program_set(p, 1, 16, 16);
+    gl_Uniform1i(p->row, 0);
+    gl_Uniform1i(p->aside, 0);
+    gl_Uniform1f(p->shift, 0.5f);
+    gl_Uniform1i(p->corner, 0);
+    gl_Uniform1i(p->pass, 0);
+    glBindVertexArray_(g->array);
+    glDrawArrays(GL_TRIANGLES, 0, 3); /* its first polygon */
+    glBindVertexArray_(vertex_array);
+    glReadPixels(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+    gl_UseProgram(program);
+    for (i = 0; i < 3; i++) {
+        const int c = texel >> (i * 5) & 31, made = (c << 3 | c >> 2) * (int)(light >> (i * 8) & 255u) / 128;
+        want[i] = made > 255 ? 255 : made;
+        wrong |= pixel[i] < want[i] - 1 || pixel[i] > want[i] + 1;
+    }
+    if (wrong)
+        fprintf(stderr, "memories-pc: OpenGL picture: models: the sample's pixel is %02x%02x%02x with the %s program, not %02x%02x%02x\n",
+                pixel[2], pixel[1], pixel[0], p == &model_plain ? "plain" : "picture's", want[2], want[1], want[0]);
+    return wrong;
+}
+
 /* Whether the driver does what the shaders ask: the vertex shader's numbers of a
- * sample mesh read back, and a triangle of it drawn by the real program from a
- * bank of one colour. Once a context and program, as the first mod that may draw models is there: a list of
+ * sample mesh read back, and a triangle of it drawn by each of the two real
+ * programs from a bank of one colour. Once a context and program, as the first mod that may draw models is there: a list of
  * drivers would only have those someone has seen go wrong, and nothing else would
  * tell of one that does. MEMORIES_GPU_MODELS_CHECK=refuse: it does not; =memory: no room, the first time. */
 static const char *models_try(int *how)
@@ -645,8 +675,6 @@ static const char *models_try(int *how)
     GlModelMesh g = {0};
     GLuint layer = 0, target = 0, fbo = 0;
     unsigned wrong[3], generation = ~0u;
-    uint8_t pixel[4] = {0};
-    uint32_t want = 0;
     int i;
     ((GpuModelMesh *)p->mesh)->generation = generation; /* any but an empty place's */
     *how = MODELS_NOT_NOW;
@@ -685,30 +713,25 @@ static const char *models_try(int *how)
         glViewport(0, 0, SIDE, SIDE);
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT);
-        model_program_set(&model_program, 1, SIDE, SIDE);
-        gl_Uniform1i(model_program.row, 0);
-        gl_Uniform1i(model_program.aside, 0);
-        gl_Uniform1f(model_program.shift, 0.5f);
-        gl_Uniform1i(model_program.corner, 0);
-        gl_Uniform1i(model_program.pass, 0);
-        glBindVertexArray_(g.array);
-        glDrawArrays(GL_TRIANGLES, 0, 3); /* its first polygon */
-        glBindVertexArray_(vertex_array);
-        glReadPixels(SIDE / 2, SIDE / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
-        gl_UseProgram(program);
-        for (i = 0; i < 3; i++) {
-            const int c = TEXEL >> (i * 5) & 31, lit = (int)(lights[0] >> (i * 8) & 255u), made = (c << 3 | c >> 2) * lit / 128;
-            const int off = pixel[i] - (made > 255 ? 255 : made);
-            if (off < -1 || off > 1) why = "a triangle does not come out as it should", *how = MODELS_NOT_HERE;
-            want |= (uint32_t)(made > 255 ? 255 : made) << (i * 8);
+        if (model_try_pixel(&model_program, &g, TEXEL, lights[0])) {
+            why = "a triangle does not come out as it should";
+            *how = MODELS_NOT_HERE;
         }
-        if (why)
-            fprintf(stderr, "memories-pc: OpenGL picture: models: the sample's pixel is %02x%02x%02x, not %06x\n", pixel[2], pixel[1], pixel[0],
-                    (unsigned)want);
     }
     if (glGetError() != GL_NO_ERROR) { /* what was wrong may come of it */
         why = "an OpenGL error";
         *how = MODELS_NOT_NOW;
+    }
+    /* The plain program draws nearly every model: it is tried too, and
+     * without it the one above draws them all. */
+    if (!why && model_plain.name) {
+        glClear(GL_COLOR_BUFFER_BIT);
+        if (model_try_pixel(&model_plain, &g, TEXEL, lights[0]) | (glGetError() != GL_NO_ERROR)) {
+            fprintf(stderr, "memories-pc: OpenGL picture: models: the plain program (model_plain) is refused, the picture's own draws them\n");
+            gl_DeleteProgram(model_plain.name);
+            memset(&model_plain, 0, sizeof(model_plain));
+            model_plain_refused = 1;
+        }
     }
     gl_BindFramebuffer(GL_FRAMEBUFFER, 0);
     if (fbo) gl_DeleteFramebuffers(1, &fbo);
@@ -763,7 +786,7 @@ static int models_ready(void)
         return 0;
     }
     if (model_program.name) gl_DeleteProgram(model_program.name);
-    if (!model_plain.name && plain_wanted() &&
+    if (!model_plain.name && !model_plain_refused && plain_wanted() &&
         !model_link(&model_plain, plain_fragment_source, "#define PLAIN 1\n", "#define PLAIN_BANK 1\n#define PLAIN_WINDOW 1\n"))
         memset(&model_plain, 0, sizeof(model_plain)); /* the other draws them all */
     model_program = made;
@@ -894,6 +917,7 @@ static void models_forget(void)
     memset(gl_meshes, 0, sizeof(gl_meshes));
     memset(&model_program, 0, sizeof(model_program));
     memset(&model_plain, 0, sizeof(model_plain));
+    model_plain_refused = 0;
     memset(&model_check, 0, sizeof(model_check));
     model_pose_texture = model_order_buffer = 0;
     models_tried[0] = models_tried[1] = models_unlinked[0] = models_unlinked[1] = 0; /* another context, another try */
