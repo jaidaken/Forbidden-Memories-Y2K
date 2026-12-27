@@ -208,6 +208,49 @@ typedef struct {
 } ModelQuad;
 int ModelService_DrawPicture(int owner, int handle, const ModelQuad *quad);
 
+/* --- a mod's own big model or scene (notes/gpu-scenes.md) ----------------
+ * One .glb file, as Blender exports it, of up to 200,000 triangles, drawn by
+ * the GPU with a depth for every pixel. It costs the game a few words a frame.
+ *
+ * It is in the OpenGL picture only, at Internal 2x and up, with Video > 3D
+ * models on the GPU on. Nothing of the game can tell: VRAM, a save state and a
+ * replay are the same as without it, and where it is not shown the player sees
+ * the game's own field.
+ *
+ * A scene is an owner's as a model is, but there is nothing of the game in it:
+ * a loaded state leaves it (ModelService_Forget, too). */
+#define MODEL_SERVICE_SCENES 16      /* handles 81 to 96 */
+#define MODEL_SERVICE_SCENES_EACH 8
+
+/* `size` bytes of a .glb file, which the caller keeps. Its handle, and in
+ * `why` what of the file is left out ("" nothing); or 0 and why it cannot be
+ * had. It takes the time that reading its images does: some to a hundred
+ * milliseconds. ModelService_Free gives it back. */
+int ModelService_LoadScene(int owner, const void *bytes, uint32_t size, char *why, int why_size);
+/* 1 when the picture draws scenes as it is now, or 0 and why not (it may be
+ * NULL). For what is shown, never for the rules: another player's differs. */
+int ModelService_SceneShown(char *why, int why_size);
+
+typedef struct {
+    int view;       /* MODEL_VIEW_* */
+    int x, y, z, yaw, scale, height; /* as ModelPose's; at MODEL_ONE a metre of the file is 100 units */
+    uint32_t tint;  /* 0xRRGGBB, 0x808080 as it is */
+    int fade;       /* 0 whole to 255 gone */
+    int over;       /* 0: in the place of the duel's field, and drawn only while that is; 1: the game's stays under it */
+    int behind;     /* 1: all of the game's lies over it, as over its own field; 0: what is farther than a part of it is hidden by that */
+    int light;      /* 1: light from above; 0: the colours as they are in the file */
+    int sky, horizon; /* what is behind it, above and at the horizon, 0xRRGGBB; -1: what the game has there */
+    int edge;       /* how much of its reach from its middle fades into the horizon, percent; -1: a quarter if it is wide and flat, else 0 */
+    int table, depth; /* the entry of a table it is drawn at, or MODEL_OWN_DEPTH: before all of the 3D scene, or in front of it for MODEL_VIEW_SCREEN */
+    int spare[4];   /* 0 */
+} ScenePose;
+/* In the field's place, at its middle, lit. */
+void ModelService_ScenePose(ScenePose *pose);
+/* Once in a frame callback, as ModelService_Draw. 1 also when the picture does
+ * not show scenes (above); 0: there is no such field or camera now, or eight
+ * were drawn in this frame. */
+int ModelService_DrawScene(int owner, int handle, const ScenePose *pose);
+
 /* --- an attack's effects -------------------------------------------------
  * The beams and flashes of a model's own attack, played by its control module
  * around it as it is drawn from now on, aimed at the model `target`, or with

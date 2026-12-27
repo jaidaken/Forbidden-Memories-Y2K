@@ -1807,6 +1807,13 @@ if(BUILD_TESTING)
         target_link_options(memories_gpu_model_test PRIVATE -m32 -no-pie -Wl,--unresolved-symbols=ignore-in-object-files)
         add_test(NAME pc_gpu_model COMMAND memories_gpu_model_test)
         set_tests_properties(pc_gpu_model PROPERTIES SKIP_RETURN_CODE 77)
+        # A mod's own scenes (src/pc/render/gpu_scene.c): the markers in a frame's tables.
+        add_executable(memories_gpu_scene_test tests/pc/gpu_scene_test.c src/pc/render/gpu_scene.c)
+        target_include_directories(memories_gpu_scene_test PRIVATE src)
+        target_compile_options(memories_gpu_scene_test PRIVATE -m32 -g -Wall -Wextra -Werror)
+        target_link_options(memories_gpu_scene_test PRIVATE -m32)
+        target_link_libraries(memories_gpu_scene_test PRIVATE m)
+        add_test(NAME pc_gpu_scene COMMAND memories_gpu_scene_test)
         # ...and what 3D Monsters does with it (field_models.c) in a state, turned off and in a direct attack. Only what
         # those reach is stood in for.
         add_executable(memories_model_monsters_test tests/pc/model_monsters_test.c)

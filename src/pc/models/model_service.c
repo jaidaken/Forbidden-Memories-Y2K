@@ -47,6 +47,9 @@
 #include "game/ordering_tables.h"
 #include "game/view_state_orbit.h"
 #include "game/main.h"
+#include "game/main_services.h"
+#include "game/duel_scene.h"
+#include "game/sorted_entry_render.h"
 #include "game/graphics_frame_buffer.h"
 #define MODEL_SLOT_SETUP_EXPLICIT_TRANSFER_ARGS
 #include "game/model_slot_setup.h"
@@ -70,6 +73,7 @@
 #include "pc/mods/mods.h"
 #include "pc/platform/platform.h"
 #include "pc/render/gpu_model.h"
+#include "pc/render/gpu_scene.h"
 #include "pc/render/packets.h"
 #include "pc/render/soft_gpu.h"
 #include "pc/render/texture_dump.h"
@@ -194,9 +198,11 @@ int ModelService_Owner(const char *mod_id)
  * tests) needs no service. */
 static void state_loaded(void);
 static void callback_returned(int owner);
+static void frame_drawn(void);
 
 static void attend(void)
 {
+    Mods_ModelsFrame = frame_drawn;
     Mods_ModelsForget = state_loaded;
     Mods_ModelsReturned = callback_returned;
 }
@@ -596,10 +602,10 @@ int ModelService_Free(int owner, int handle)
         ModelHandles_Release(&model_handles, owner, handle);
         return 1;
     }
-    return ModelHandles_Release(&picture_handles, owner, handle) >= 0;
+    return ModelHandles_Release(&picture_handles, owner, handle) >= 0 || GpuScene_Free(owner, handle);
 }
 
-void ModelService_FreeOwner(int owner)
+static void free_models(int owner)
 {
     int i;
     ModelService_End(owner);
@@ -611,6 +617,12 @@ void ModelService_FreeOwner(int owner)
     }
 }
 
+void ModelService_FreeOwner(int owner)
+{
+    free_models(owner);
+    GpuScene_FreeOwner(owner);
+}
+
 void ModelService_Forget(int owner)
 {
     if (pass.open && pass.owner == owner) {
@@ -619,7 +631,7 @@ void ModelService_Forget(int owner)
     if (effect.model && effect.owner == owner) {
         module_held = effect.lit = 0; /* the state brought its own RAM and light: what was kept is not put back */
     }
-    ModelService_FreeOwner(owner);
+    free_models(owner); /* a scene of its own has nothing of the game in it */
 }
 
 /* Every owner's, whether it asks or not: where the arenas are in a state
@@ -1588,6 +1600,88 @@ int ModelService_DrawPicture(int owner, int handle, const ModelQuad *quad)
     }
     leave(entered);
     return sorted;
+}
+
+/* --- a mod's own scenes ---------------------------------------------------- */
+
+static int scenes_drawn; /* in this frame */
+
+void ModelService_ScenePose(ScenePose *pose)
+{
+    memset(pose, 0, sizeof(*pose));
+    pose->scale = pose->height = MODEL_ONE;
+    pose->tint = 0x808080;
+    pose->light = 1;
+    pose->sky = pose->horizon = pose->edge = -1;
+    pose->table = MODEL_TABLE_SCENE;
+    pose->depth = MODEL_OWN_DEPTH;
+}
+
+/* The game's own field stands where the scene is to: as yfm.model.field(). */
+static int field_shown(void)
+{
+    return gMain_apFrameServiceCallbacks[3] == Duel_DrawFieldCards && gModel_aSlots[2].is_active;
+}
+
+/* How bright the game has its field, of 256: it hides it, brings it up and
+ * darkens it by the ambient light of slot 2, which is 0x800 mostly and black
+ * at -0x1000 (Model_DrawSlot). */
+static u32 field_light(int color)
+{
+    s32 ambient = gModel_aSlots[2].ambient_rgb_scale[color];
+    return ambient <= -0x1000 ? 0 : (u32)((ambient + 0x1000) * 256 / 0x1800);
+}
+
+/* How much of the field is still drawn as wires, as a duel begins
+ * (Model_DrawGt3Primitives' sorted entries), 0 to 255. */
+static int field_appearing(void)
+{
+    if (!(gModel_dwFogDrawFlags & 3)) {
+        return 0;
+    }
+    if (!(gModel_dwFogDrawFlags & 2) || !gSortedEntry_nSortedCount) {
+        return 255;
+    }
+    return gSortedEntry_nCount >= gSortedEntry_nSortedCount ? 0 : 255 - (int)(gSortedEntry_nCount * 255 / gSortedEntry_nSortedCount);
+}
+
+int ModelService_DrawScene(int owner, int handle, const ScenePose *pose)
+{
+    GsOT *table;
+    int entered, drawn, at, field, last;
+    if (!pose || !(table = table_of(pose->table)) || !(entered = enter_to_sort(owner, pose->view))) {
+        return 0;
+    }
+    field = field_shown();
+    if (pose->view == MODEL_VIEW_FIELD && !pose->over && !field) {
+        leave(entered);
+        return 0;
+    }
+    last = (1 << table->length) - 1;
+    at = pose->depth >= 0 ? within(pose->depth, 0, last) : pose->view == MODEL_VIEW_FIELD ? last : 0;
+    field = field && pose->view == MODEL_VIEW_FIELD;
+    GsSetLsMatrix(&gGraphics_LightSourceMatrix);
+    drawn = GpuScene_Place(owner, handle, gGraphics_dwSyncedFrameCount, pose, field ? field_light(0) : 256, field ? field_light(1) : 256,
+                           field ? field_light(2) : 256, field ? field_appearing() : 0, (u32)(uintptr_t)table->org + (u32)at * 4);
+    leave(entered);
+    scenes_drawn |= drawn;
+    return drawn;
+}
+
+/* All mods have drawn: the scenes' markers go into the game's tables, after
+ * everyone's packets, so that it does not matter who drew first. */
+static void frame_drawn(void)
+{
+    GsOT *field = table_of(3), *scene = table_of(MODEL_TABLE_SCENE), *face = table_of(MODEL_TABLE_FACE);
+    if (!scenes_drawn) {
+        return;
+    }
+    scenes_drawn = 0;
+    if (field && scene && face) {
+        gGraphics_pPacketWorkCursor += GpuScene_Finish(
+            gGraphics_pPacketWorkCursor, packet_room(), gGraphics_dwSyncedFrameCount, (u32)(uintptr_t)field->org + (4u << field->length) - 4,
+            (u32)(uintptr_t)scene->org, 1u << scene->length, (u32)(uintptr_t)face->org + (4u << face->length) - 4);
+    }
 }
 
 /* --- animation ------------------------------------------------------------ */

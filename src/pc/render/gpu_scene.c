@@ -1,0 +1,260 @@
+/* A mod's own scenes: who has which, a frame's poses and its markers (gpu_scene.h). */
+#include "pc/compat/fs.h"
+#include "gpu_scene.h"
+#include "pc/compat/gte.h"
+#include "pc/models/model_service.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef MEMORIES_NATIVE_MODELS /* arm64: the addresses are the guest's, this unit is the host's (build_arm64.py) */
+#include "pc/guest/translated_runtime.h"
+#define AT(address, size) ((uint8_t *)GuestRuntime_ResolveData((void *)(uintptr_t)(address), (size)))
+#else
+#define AT(address, size) ((uint8_t *)(uintptr_t)(address))
+#endif
+
+#define FIRST 81               /* the first handle: after the pictures' (model_service.h) */
+#define BYTES_MOST (192u << 20) /* of all the mods' scenes together */
+#define LINK_MASK 0xffffffu
+#define PACKET_BYTES 16u       /* a marker's: the tag, the command, its two words */
+#define EACH_FRAME 8
+#define POSES 128              /* of the last frames: a picture is at most a few behind */
+#define WIDE 600.0f            /* the field with its cards reaches some 300 units from its middle */
+
+_Static_assert(GPU_SCENE_SLOTS == MODEL_SERVICE_SCENES, "a handle for every slot");
+
+static struct {
+    GlbScene *scene;
+    int owner;
+    unsigned generation;
+    float middle[2], reach; /* of its ground: x and z, and how far it goes from there */
+} slots[GPU_SCENE_SLOTS];
+static unsigned generations;
+static GpuScenePose poses[POSES];
+static int next_pose;
+/* What this frame has so far. */
+static struct {
+    uint32_t frame;
+    int count, leaves, tests;
+    uint32_t tag[EACH_FRAME];
+} now;
+static int picture = GPU_SCENE_SOFTWARE;
+
+/* --- keeping -------------------------------------------------------------- */
+
+static int slot_of(int owner, int handle)
+{
+    const int slot = handle - FIRST;
+    return slot >= 0 && slot < GPU_SCENE_SLOTS && slots[slot].scene && slots[slot].owner == owner ? slot : -1;
+}
+
+static void say_why(char *why, int why_size, const char *text)
+{
+    if (why && why_size > 0) snprintf((char *)AT(why, (size_t)why_size), (size_t)why_size, "%s", text);
+}
+
+int ModelService_LoadScene(int owner, const void *bytes, uint32_t size, char *why, int why_size)
+{
+    char text[400] = "";
+    size_t all = 0;
+    int i, slot = -1, own = 0;
+    GlbScene *scene;
+    for (i = 0; i < GPU_SCENE_SLOTS; i++) {
+        if (!slots[i].scene) slot = slot < 0 ? i : slot;
+        else own += slots[i].owner == owner, all += slots[i].scene->bytes;
+    }
+    if (owner < 0 || !bytes || slot < 0 || own >= MODEL_SERVICE_SCENES_EACH) {
+        say_why(why, why_size, slot < 0 ? "the mods have 16 .glb files loaded already" : "a mod has 8 .glb files at once");
+        return 0;
+    }
+    if (!(scene = Glb_Read(AT(bytes, size), size, text, sizeof(text)))) { /* a mod's memory may be the guest's */
+        say_why(why, why_size, text);
+        return 0;
+    }
+    if (scene->bytes > BYTES_MOST - all) {
+        Glb_Free(scene);
+        say_why(why, why_size, "the mods' .glb files take more than 192 MB together: free one first");
+        return 0;
+    }
+    slots[slot].scene = scene;
+    slots[slot].owner = owner;
+    slots[slot].generation = ++generations;
+    slots[slot].middle[0] = (scene->low[0] + scene->high[0]) / 2;
+    slots[slot].middle[1] = (scene->low[2] + scene->high[2]) / 2;
+    slots[slot].reach = fmaxf(scene->high[0] - scene->low[0], scene->high[2] - scene->low[2]) / 2;
+    fprintf(stderr, "memories-pc: a mod's scene: %d triangles, %d vertices, %d parts, %d images, %u KB; %.1f x %.1f metres, %.1f high%s%s\n",
+            scene->index_count / 3, scene->vertex_count, scene->part_count, scene->image_count, (unsigned)(scene->bytes >> 10),
+            (scene->high[0] - scene->low[0]) / GLB_UNITS, (scene->high[2] - scene->low[2]) / GLB_UNITS, (scene->high[1] - scene->low[1]) / GLB_UNITS,
+            scene->left_out[0] ? "; left out: " : "", scene->left_out);
+    say_why(why, why_size, scene->left_out);
+    return FIRST + slot;
+}
+
+int GpuScene_Free(int owner, int handle)
+{
+    const int slot = slot_of(owner, handle);
+    if (slot < 0) return 0;
+    Glb_Free(slots[slot].scene);
+    memset(&slots[slot], 0, sizeof(slots[slot]));
+    return 1;
+}
+
+void GpuScene_FreeOwner(int owner)
+{
+    int i;
+    for (i = 0; i < GPU_SCENE_SLOTS; i++) GpuScene_Free(owner, FIRST + i);
+}
+
+const GlbScene *GpuScene_Get(int slot, unsigned *generation, float middle[2], float *reach)
+{
+    const GlbScene *scene = slots[slot].scene;
+    *generation = scene ? slots[slot].generation : 0;
+    if (middle) memcpy(middle, slots[slot].middle, sizeof(slots[slot].middle));
+    if (reach) *reach = slots[slot].reach;
+    return scene;
+}
+
+void GpuScene_SetPicture(int what) { picture = what; }
+
+int ModelService_SceneShown(char *why, int why_size)
+{
+    static const char *const reasons[] = {
+        "the picture is not drawn with OpenGL", "Internal resolution is 1x", "Video > 3D models on the GPU is off",
+        "this graphics driver could not draw it (the log says why)", ""};
+    say_why(why, why_size, reasons[picture]);
+    return picture == GPU_SCENE_SHOWN;
+}
+
+/* --- a frame -------------------------------------------------------------- */
+
+static void new_frame(uint32_t frame)
+{
+    if (now.frame == frame) return;
+    memset(&now, 0, sizeof(now));
+    now.frame = frame;
+}
+
+static void color(float out[3], int rgb)
+{
+    out[0] = (float)(rgb >> 16 & 255) / 255;
+    out[1] = (float)(rgb >> 8 & 255) / 255;
+    out[2] = (float)(rgb & 255) / 255;
+}
+
+static float limited(int value, int least, int most) { return (float)(value < least ? least : value > most ? most : value); }
+
+int GpuScene_Place(int owner, int handle, uint32_t frame, const void *at, uint32_t light_red, uint32_t light_green, uint32_t light_blue,
+                   int appearing, uint32_t tag)
+{
+    const int slot = slot_of(owner, handle);
+    const uint32_t light[3] = {light_red, light_green, light_blue};
+    const uint8_t *from = AT(at, sizeof(ScenePose));
+    float scale, angle;
+    GpuScenePose *p;
+    ScenePose pose;
+    int i;
+    frame &= LINK_MASK;
+    new_frame(frame);
+    if (slot < 0 || !from || now.count == EACH_FRAME) return 0;
+    memcpy(&pose, from, sizeof(pose));
+    p = &poses[next_pose];
+    next_pose = (next_pose + 1) % POSES;
+    memset(p, 0, sizeof(*p));
+    p->frame = frame;
+    p->index = now.count + 1;
+    p->slot = slot;
+    p->generation = slots[slot].generation;
+    for (i = 0; i < 9; i++) p->camera[i / 3][i % 3] = (float)(int16_t)(Memories_GteReadControl((unsigned)i / 2) >> (i & 1) * 16) / MODEL_ONE;
+    for (i = 0; i < 3; i++) p->camera[i][3] = (float)(int32_t)Memories_GteReadControl(5u + (unsigned)i);
+    p->ofx = (float)(int32_t)Memories_GteReadControl(24) / 65536;
+    p->ofy = (float)(int32_t)Memories_GteReadControl(25) / 65536;
+    p->h = (float)(Memories_GteReadControl(26) & 0xffffu);
+    scale = limited(pose.scale, 0, 0xFFFF) / MODEL_ONE;
+    angle = (float)(pose.yaw & (MODEL_ONE - 1)) * 6.2831853f / MODEL_ONE;
+    p->turned[0] = cosf(angle); /* a model's yaw turns it the same way (Model_SetSlotRootTransform) */
+    p->turned[1] = sinf(angle);
+    p->place[0][0] = p->place[2][2] = p->turned[0] * scale;
+    p->place[0][2] = p->turned[1] * scale;
+    p->place[2][0] = -p->turned[1] * scale;
+    p->place[1][1] = scale * limited(pose.height, 0, 0x7FFF) / MODEL_ONE;
+    p->place[0][3] = (float)pose.x;
+    p->place[1][3] = (float)pose.y;
+    p->place[2][3] = (float)pose.z;
+    for (i = 0; i < 3; i++) p->color[i] = (float)(pose.tint >> (16 - i * 8) & 255u) / 128 * limited((int)light[i], 0, 1024) / 256;
+    p->fade = (255 - limited(pose.fade, 0, 255)) / 255 * (255 - limited(appearing, 0, 255)) / 255;
+    p->has_sky = pose.sky >= 0 || pose.horizon >= 0;
+    if (p->has_sky) {
+        color(p->sky, pose.sky >= 0 ? pose.sky : pose.horizon);
+        color(p->horizon, pose.horizon >= 0 ? pose.horizon : pose.sky);
+        for (i = 0; i < 3; i++) p->sky[i] *= limited((int)light[i], 0, 1024) / 256, p->horizon[i] *= limited((int)light[i], 0, 1024) / 256;
+    }
+    p->edge = limited(pose.edge, 0, 100) / 100;
+    if (pose.edge < 0 && !pose.over && slots[slot].reach * scale > WIDE && slots[slot].scene->high[1] - slots[slot].scene->low[1] < slots[slot].reach / 2)
+        p->edge = 0.25f;
+    p->light = pose.light != 0;
+    p->apart = pose.view != MODEL_VIEW_FIELD;
+    p->over = pose.over != 0 || p->apart;
+    p->behind = pose.behind != 0 || p->apart;
+    if (!p->over && !now.leaves) now.leaves = now.count + 1;
+    now.tests |= !p->behind;
+    now.tag[now.count++] = tag;
+    return 1;
+}
+
+static uint32_t word_at(const uint8_t *p) { uint32_t word; memcpy(&word, p, sizeof(word)); return word; }
+static void put_word(uint8_t *p, uint32_t word) { memcpy(p, &word, sizeof(word)); } /* the hosts are little-endian too */
+
+/* A marker before all that is in an entry by now. */
+static int put(uint32_t *cursor, uint32_t *room, uint32_t tag_at, uint32_t kind, uint32_t value)
+{
+    uint8_t *tag = AT(tag_at, 4), *to;
+    if (*room < PACKET_BYTES || !(to = AT(*cursor, PACKET_BYTES)) || !tag) return 0;
+    put_word(to, (word_at(tag) & LINK_MASK) | (PACKET_BYTES / 4 - 1) << 24);
+    put_word(to + 4, GPU_SCENE_MARK);
+    put_word(to + 8, kind << 16 | value);
+    put_word(to + 12, now.frame);
+    put_word(tag, (word_at(tag) & ~LINK_MASK) | (*cursor & LINK_MASK));
+    *cursor += PACKET_BYTES;
+    *room -= PACKET_BYTES;
+    return 1;
+}
+
+uint32_t GpuScene_Finish(uint32_t cursor, uint32_t room, uint32_t frame, uint32_t field, uint32_t scene, uint32_t count, uint32_t face)
+{
+    const uint32_t from = cursor;
+    const uint8_t *tags = AT(scene, (size_t)count * 4);
+    uint32_t left, entry;
+    int i;
+    new_frame(frame & LINK_MASK);
+    if (!now.count || !tags || room < (EACH_FRAME + 2) * PACKET_BYTES) return 0;
+    /* The end first, so that there always is one. */
+    put(&cursor, &room, face, GPU_SCENE_END, 0);
+    if (now.leaves) put(&cursor, &room, field, GPU_SCENE_LEAVE, (uint32_t)now.leaves - 1);
+    left = room - (uint32_t)now.count * PACKET_BYTES;
+    if (now.tests) {
+        /* What else is in the scene's table has its entry for a depth: cards are sorted at a sixteenth of their distance, and so
+         * is a model's whole run (model_service.c, sort). The farthest entry is not among them: the shadows, which lie on the
+         * ground, and the picture knows that of what follows a scene. */
+        for (entry = count - 1; entry-- > 0 && left >= PACKET_BYTES;) {
+            const uint32_t empty = entry ? (scene + entry * 4 - 4) & LINK_MASK : LINK_MASK;
+            if ((word_at(tags + entry * 4) & LINK_MASK) != empty) put(&cursor, &left, scene + entry * 4, GPU_SCENE_DEPTH, entry);
+        }
+    }
+    room = (uint32_t)now.count * PACKET_BYTES;
+    for (i = now.count - 1; i >= 0; i--) put(&cursor, &room, now.tag[i], GPU_SCENE_DRAW, (uint32_t)i);
+    now.count = now.leaves = now.tests = 0;
+    return cursor - from;
+}
+
+const GpuScenePose *GpuScene_Pose(const uint32_t data[GPU_SCENE_MARK_WORDS])
+{
+    const int index = (int)GPU_SCENE_VALUE(data[0]) + 1;
+    int i, at;
+    for (i = 1; i <= POSES; i++) { /* the newest first: a loaded state's frame may be here twice */
+        at = (next_pose + POSES - i) % POSES;
+        if (poses[at].index == index && poses[at].frame == data[1])
+            return slots[poses[at].slot].generation == poses[at].generation ? &poses[at] : NULL;
+    }
+    return NULL;
+}
