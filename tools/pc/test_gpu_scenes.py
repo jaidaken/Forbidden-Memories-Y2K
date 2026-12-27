@@ -204,7 +204,7 @@ def cases(arguments, name, settings, mod=True, monsters=True, extra=None):
 
 
 def the_rest(arguments, expect, frame):
-    """Where no scene is shown, a lost context, scenes let go, states, a card from above, and a mod in C."""
+    """Where no scene is shown, a lost context, scenes let go, states, and a mod in C."""
     # Not shown: the game's own field, and nothing of it in the log.
     for name, settings, extra in (("off", {"gpu_models": 0}, {}), ("low", {"internal_scale": 1}, {}), ("software", {"internal_scale": 2}, {"MEMORIES_GL_PICTURE": "0"})):
         plain, _, _ = cases(arguments, name + "-without", settings, mod=False, extra=extra)
@@ -253,22 +253,6 @@ def the_rest(arguments, expect, frame):
         run.game.load(state)
         run.game.step(2)
         expect(share(run.game.shot("loaded.ppm")) >= 0.99, "the scene is not there after a load in another game")
-
-    # A card, seen from above: a flat picture of the game's, and its cursor. The ground is under them.
-    with Run(arguments, "above", {}, monsters=False) as run:
-        run.say(CASES["on the ground"][0], 8)
-        run.game.play_card(0, face_up=True)
-        run.game.wait_turn(("field",))
-        run.game.step(20)
-        above = run.game.shot("above.ppm")
-        expect(share(above) >= 0.9 and share(above, CARD) <= 0.3, f"from above {share(above):.1%} is the ground, and {share(above, CARD):.1%} where the card lies")
-        # Seen across, the cards of both sides: polygons, and their shadows, the wall before them and behind them.
-        run.game.end_turn()
-        run.say(CASES["behind the monsters"][0], 8)
-        cards = share(run.game.shot("cards.ppm"))
-        run.say(CASES["before the monsters"][0], 8)
-        hidden = share(run.game.shot("cards-hidden.ppm"))
-        expect(0.5 < cards < 0.995 and hidden == 1, f"cards before the wall: {cards:.2%} of the middle is the wall; behind it: {hidden:.2%}")
 
     if arguments.code:
         with Run(arguments, "code", {}, mod=False, code=True) as run:
@@ -346,6 +330,22 @@ def main():
         for box in ((2 - aside, 62, 0, 136), MIDDLE, (320, 62, 318 + aside, 136)):
             expect(share(path, box) >= 0.99, f"widescreen: {share(path, box):.1%} of {box} is the wall")
         frame = run.game.frame
+
+    # A card, seen from above: a flat picture of the game's, and its cursor. The ground is under them.
+    with Run(arguments, "above", {}, monsters=False) as run:
+        run.say(CASES["on the ground"][0], 8)
+        run.game.play_card(0, face_up=True)
+        run.game.wait_turn(("field",))
+        run.game.step(20)
+        above = run.game.shot("above.ppm")
+        expect(share(above) >= 0.9 and share(above, CARD) <= 0.3, f"from above {share(above):.1%} is the ground, and {share(above, CARD):.1%} where the card lies")
+        # Seen across, the cards of both sides: polygons, and their shadows, the wall before them and behind them.
+        run.game.end_turn()
+        run.say(CASES["behind the monsters"][0], 8)
+        cards = share(run.game.shot("cards.ppm"))
+        run.say(CASES["before the monsters"][0], 8)
+        hidden = share(run.game.shot("cards-hidden.ppm"))
+        expect(0.5 < cards < 0.995 and hidden == 1, f"cards before the wall: {cards:.2%} of the middle is the wall; behind it: {hidden:.2%}")
 
     if not arguments.quick:
         the_rest(arguments, expect, frame)
