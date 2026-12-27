@@ -1,0 +1,393 @@
+/* src/pc/models/glb.c: a small .glb made here, which it takes, and what it makes of it; the same with one thing wrong at a time,
+ * which it names; then with any byte or number changed to anything, where it has to come back with a sound scene or none (the
+ * sanitizers' builds see where it reads). `glb_test ROUNDS [SEED]` does more of the last. */
+#include "pc/models/glb.h"
+#include <math.h>
+#include <png.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int failures;
+#define CHECK(what) do { if (!(what)) { printf("%d: %s\n", __LINE__, #what); failures++; } } while (0)
+
+/* Two nodes, one in the other, and in the inner one a square of two triangles with an image of 4 x 2. */
+static const char *const base =
+    "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+    "\"nodes\":[{\"name\":\"top\",\"translation\":[1.5,0,-2e0],\"children\":[1]},{\"mesh\":0,\"scale\":[2,2,2]}],"
+    "\"meshes\":[{\"name\":\"floor\",\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2,\"COLOR_0\":3},\"indices\":4,\"material\":0}]}],"
+    "\"materials\":[{\"name\":\"stone\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,0.5,0,1],\"baseColorTexture\":{\"index\":0}},\"doubleSided\":true}],"
+    "\"textures\":[{\"source\":0,\"sampler\":0}],\"samplers\":[{\"magFilter\":9728,\"wrapS\":33071}],"
+    "\"images\":[{\"name\":\"wood\",\"bufferView\":5,\"mimeType\":\"image/png\"}],"
+    "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":4,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5126,\"count\":4,\"type\":\"VEC3\"},"
+    "{\"bufferView\":2,\"componentType\":5126,\"count\":4,\"type\":\"VEC2\"},{\"bufferView\":3,\"componentType\":5121,\"normalized\":true,\"count\":4,\"type\":\"VEC4\"},"
+    "{\"bufferView\":4,\"componentType\":5123,\"count\":6,\"type\":\"SCALAR\"}],"
+    "\"bufferViews\":[{\"buffer\":0,\"byteLength\":48},{\"buffer\":0,\"byteOffset\":48,\"byteLength\":48},{\"buffer\":0,\"byteOffset\":96,\"byteLength\":32},"
+    "{\"buffer\":0,\"byteOffset\":128,\"byteLength\":16},{\"buffer\":0,\"byteOffset\":144,\"byteLength\":12},{\"buffer\":0,\"byteOffset\":156,\"byteLength\":%d}],"
+    "\"buffers\":[{\"byteLength\":4096}]}";
+
+static uint8_t data[8192];
+static int data_size, png_size;
+static char json[1 << 21];
+static uint8_t file[(1 << 21) + 8192 + 64];
+static char why[400];
+
+static void make_data(void)
+{
+    static const float places[12] = {0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1}, normals[12] = {0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0};
+    static const float uvs[8] = {0, 0, 1, 0, 1, 1, 0, 1};
+    static const uint8_t colors[16] = {255, 255, 255, 255, 255, 0, 0, 255, 255, 255, 255, 128, 0, 0, 0, 255};
+    static const uint16_t order[6] = {0, 2, 1, 0, 3, 2}; /* seen from above, the file's y up */
+    static const uint8_t pixels[4 * 2 * 4] = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 9, 9, 9, 9, 1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255};
+    png_image png;
+    png_alloc_size_t size = sizeof(data) - 156;
+    memcpy(data, places, 48);
+    memcpy(data + 48, normals, 48);
+    memcpy(data + 96, uvs, 32);
+    memcpy(data + 128, colors, 16);
+    memcpy(data + 144, order, 12);
+    memset(&png, 0, sizeof(png));
+    png.version = PNG_IMAGE_VERSION;
+    png.width = 4;
+    png.height = 2;
+    png.format = PNG_FORMAT_RGBA;
+    CHECK(png_image_write_to_memory(&png, data + 156, &size, 0, pixels, 0, NULL));
+    png_size = (int)size;
+    data_size = (156 + png_size + 3) & ~3;
+}
+
+static void put(uint8_t *at, uint32_t word) { at[0] = (uint8_t)word, at[1] = (uint8_t)(word >> 8), at[2] = (uint8_t)(word >> 16), at[3] = (uint8_t)(word >> 24); }
+
+/* The file with `text` for its JSON: its size. */
+static size_t pack(const char *text)
+{
+    const size_t length = strlen(text), padded = (length + 3) & ~(size_t)3;
+    size_t at = 20 + padded;
+    put(file, 0x46546C67u);
+    put(file + 4, 2);
+    put(file + 12, (uint32_t)padded);
+    put(file + 16, 0x4E4F534Au);
+    memset(file + 20, ' ', padded);
+    memcpy(file + 20, text, length);
+    put(file + at, (uint32_t)data_size);
+    put(file + at + 4, 0x004E4942u);
+    memcpy(file + at + 8, data, (size_t)data_size);
+    at += 8 + (size_t)data_size;
+    put(file + 8, (uint32_t)at);
+    return at;
+}
+
+/* From memory of its own size, so that the sanitizers see a byte too far. */
+static GlbScene *read_of(size_t size)
+{
+    uint8_t *own = malloc(size ? size : 1);
+    GlbScene *scene;
+    memcpy(own, file, size);
+    scene = Glb_Read(own, size, why, sizeof(why));
+    free(own);
+    return scene;
+}
+
+static void change(const char *from, const char *to)
+{
+    char *at = strstr(json, from);
+    static char rest[1 << 21];
+    if (!at) {
+        printf("the test has no %s\n", from);
+        failures++;
+        return;
+    }
+    strcpy(rest, at + strlen(from));
+    strcpy(at, to);
+    strcat(json, rest);
+}
+static void fresh(void) { snprintf(json, sizeof(json), base, png_size); }
+
+/* The scene with one thing changed: taken. */
+static GlbScene *with(const char *from, const char *to)
+{
+    GlbScene *scene;
+    fresh();
+    if (from) change(from, to);
+    scene = read_of(pack(json));
+    if (!scene) {
+        printf("with %s: %s\n", to ? to : "nothing changed", why);
+        failures++;
+    }
+    return scene;
+}
+
+/* Refused, and `says` is in the reason. */
+static void refused(const char *says)
+{
+    GlbScene *scene = read_of(pack(json));
+    if (scene || !strstr(why, says)) {
+        printf("wanted \"%s\", got %s\n", says, scene ? "a scene" : why);
+        failures++;
+    }
+    Glb_Free(scene);
+}
+static void wrong(const char *says, const char *from, const char *to)
+{
+    fresh();
+    change(from, to);
+    refused(says);
+}
+
+/* Nothing in a scene leads out of it. */
+static int sound(const GlbScene *s)
+{
+    int i, k;
+    unsigned sum = 0;
+    if (s->vertex_count < 1 || s->vertex_count > GLB_VERTICES_MOST || s->index_count < 3 || s->index_count > GLB_TRIANGLES_MOST * 3 || s->part_count < 1) return 0;
+    for (i = 0; i < s->index_count; i++) if (s->indices[i] >= (uint32_t)s->vertex_count) return 0;
+    for (i = 0; i < s->vertex_count; i++) {
+        for (k = 0; k < 3; k++) if (!(s->places[i][k] >= -1e6f && s->places[i][k] <= 1e6f)) return 0;
+        for (k = 0; k < 2; k++) if (!isfinite(s->looks[i].uv[k])) return 0;
+    }
+    for (i = 0; i < s->part_count; i++) {
+        const GlbPart *p = &s->parts[i];
+        if (p->first < 0 || p->count < 0 || p->count % 3 || p->first + p->count > s->index_count || p->material < 0 || p->material >= s->material_count) return 0;
+        if (s->materials[p->material].image >= s->image_count) return 0;
+        for (k = 0; k < 4; k++) if (!(s->materials[p->material].color[k] >= 0 && s->materials[p->material].color[k] <= 1)) return 0;
+    }
+    for (i = 0; i < s->image_count; i++) {
+        if (s->images[i].w < 1 || s->images[i].h < 1 || s->images[i].w > GLB_IMAGE_SIDE || s->images[i].h > GLB_IMAGE_SIDE) return 0;
+        for (k = 0; k < s->images[i].w * s->images[i].h * 4; k++) sum += s->images[i].rgba[k];
+    }
+    return strlen(s->left_out) < sizeof(s->left_out) && sum + 1;
+}
+
+static int close_to(float a, float b) { return fabsf(a - b) < 0.01f; }
+
+static void taken(void)
+{
+    GlbScene *s = with(NULL, NULL);
+    int i;
+    if (!s) return;
+    CHECK(sound(s) && s->vertex_count == 4 && s->index_count == 6 && s->part_count == 1 && s->image_count == 1 && !s->left_out[0]);
+    /* vertex 2: (1, 0, 1) * 2 + (1.5, 0, -2) = (3.5, 0, 0) metres */
+    CHECK(close_to(s->places[2][0], 350) && close_to(s->places[2][1], 0) && close_to(s->places[2][2], 0));
+    CHECK(close_to(s->places[0][0], 150) && close_to(s->places[0][2], 200));
+    CHECK(close_to(s->low[0], 150) && close_to(s->high[0], 350) && close_to(s->low[2], 0) && close_to(s->high[2], 200));
+    CHECK(close_to(s->parts[0].centre[0], 250) && close_to(s->parts[0].centre[2], 100));
+    CHECK(s->looks[0].normal[1] == -127 && s->looks[0].normal[0] == 0);
+    CHECK(s->indices[1] == 2 && s->indices[2] == 1);
+    CHECK(close_to(s->materials[0].color[0], 1) && close_to(s->materials[0].color[1], 0.735f) && close_to(s->materials[0].color[2], 0));
+    CHECK(s->materials[0].two_sided && s->materials[0].nearest && s->materials[0].wrap[0] == GLB_CLAMP && s->materials[0].wrap[1] == GLB_REPEAT);
+    CHECK(s->looks[1].color[1] == 0 && s->looks[2].color[3] == 128 && close_to(s->looks[2].uv[1], 1));
+    CHECK(s->images[0].w == 4 && s->images[0].h == 2 && s->images[0].rgba[0] == 255 && s->images[0].rgba[16] == 1);
+    Glb_Free(s);
+
+    if ((s = with("\"scale\":[2,2,2]", "\"scale\":[-2,2,2]")) != NULL) { /* mirrored: the triangles turned back, the normals still up */
+        CHECK(s->indices[1] == 1 && s->indices[2] == 2 && s->indices[4] == 2 && s->indices[5] == 3 && s->looks[0].normal[1] == -127 && close_to(s->low[0], -50));
+        Glb_Free(s);
+    }
+    if ((s = with("\"scale\":[2,2,2]", "\"rotation\":[0,0,0.7071068,0.7071068]")) != NULL) { /* a quarter turn: x up */
+        CHECK(close_to(s->places[1][0], 150) && close_to(s->places[1][1], -100) && s->looks[0].normal[0] == -127);
+        Glb_Free(s);
+    }
+    if ((s = with("\"scale\":[2,2,2]", "\"matrix\":[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,3,0,1]")) != NULL) {
+        CHECK(close_to(s->places[0][1], -300));
+        Glb_Free(s);
+    }
+    if ((s = with("\"NORMAL\":1,", "")) != NULL) { /* made from the triangles */
+        CHECK(s->looks[0].normal[1] == -127 && s->looks[3].normal[1] == -127);
+        Glb_Free(s);
+    }
+    if ((s = with("\"indices\":4,", "")) != NULL) { /* in order, and what is no triangle left */
+        CHECK(s->index_count == 3 && s->indices[2] == 2);
+        Glb_Free(s);
+    }
+    if ((s = with("\"material\":0", "\"mode\":4")) != NULL) {
+        CHECK(s->materials[s->parts[0].material].image == -1 && close_to(s->materials[s->parts[0].material].color[1], 1) && !s->image_count);
+        Glb_Free(s);
+    }
+    if ((s = with("\"index\":0}", "\"index\":0,\"extensions\":{\"KHR_texture_transform\":{\"offset\":[0.5,0],\"scale\":[4,2]}}}")) != NULL) {
+        CHECK(close_to(s->looks[2].uv[0], 4.5f) && close_to(s->looks[2].uv[1], 2));
+        Glb_Free(s);
+    }
+    if ((s = with("\"asset\"", "\"extensionsRequired\":[\"KHR_materials_unlit\"],\"animations\":[{}],\"asset\"")) != NULL) {
+        CHECK(strstr(s->left_out, "animations"));
+        Glb_Free(s);
+    }
+    if ((s = with("\"mesh\":0", "\"mesh\":0,\"skin\":0")) != NULL) {
+        CHECK(strstr(s->left_out, "skeleton"));
+        Glb_Free(s);
+    }
+    if ((s = with("\"doubleSided\":true", "\"normalTexture\":{\"index\":0},\"emissiveFactor\":[0,1,0],\"extensions\":{\"KHR_materials_unlit\":{}}")) != NULL) {
+        CHECK(strstr(s->left_out, "normal") && strstr(s->left_out, "give off") && s->materials[0].unlit && !s->materials[0].two_sided);
+        Glb_Free(s);
+    }
+    /* What blends comes last, each primitive a part of its own; the opaque ones of one material are one part. */
+    fresh();
+    change("\"materials\":[", "\"materials\":[{\"alphaMode\":\"BLEND\"},");
+    change("\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2,\"COLOR_0\":3},\"indices\":4,\"material\":0}]",
+           "\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":4,\"material\":0},{\"attributes\":{\"POSITION\":0},\"indices\":4,\"material\":1},"
+           "{\"attributes\":{\"POSITION\":0},\"material\":0},{\"attributes\":{\"POSITION\":0},\"indices\":4,\"material\":1},{\"attributes\":{\"POSITION\":0},\"mode\":1}]");
+    if ((s = read_of(pack(json))) != NULL) {
+        CHECK(sound(s) && s->part_count == 3 && s->parts[0].material == 1 && s->parts[0].count == 12 && s->parts[1].material == 0 && s->parts[2].count == 3);
+        CHECK(s->materials[0].alpha == GLB_BLEND && strstr(s->left_out, "lines"));
+        for (i = 0; i < 6; i++) CHECK(s->indices[i] < 4 && s->indices[6 + i] >= 4 && s->indices[6 + i] < 8);
+    } else {
+        printf("two materials: %s\n", why);
+        failures++;
+    }
+    Glb_Free(s);
+}
+
+static void broken(void)
+{
+    size_t size;
+    int i;
+    wrong("not glTF 2.0", "\"2.0\"", "\"1.0\"");
+    wrong("needs the extension KHR_draco_mesh_compression", "\"asset\"", "\"extensionsRequired\":[\"KHR_draco_mesh_compression\"],\"asset\"");
+    wrong("needs the extension KHR_texture_basisu", "\"asset\"", "\"extensionsRequired\":[\"KHR_texture_basisu\"],\"asset\"");
+    wrong("Compression", "\"indices\":4", "\"extensions\":{\"KHR_draco_mesh_compression\":{}},\"indices\":4");
+    wrong("sparse", "\"count\":6", "\"sparse\":{},\"count\":6");
+    wrong("reads past", "\"count\":6", "\"count\":7");
+    wrong("reads past", "\"componentType\":5123", "\"componentType\":5125");
+    wrong("reads past", "\"count\":4,\"type\":\"VEC3\"", "\"byteOffset\":4,\"count\":4,\"type\":\"VEC3\"");
+    wrong("reads past", "\"count\":4,\"type\":\"VEC3\"", "\"count\":60000000,\"type\":\"VEC3\"");
+    wrong("outside the file", "\"byteOffset\":156", "\"byteOffset\":5000");
+    wrong("outside the file", "\"byteLength\":48", "\"byteLength\":-48");
+    wrong("own binary part", "\"buffer\":0", "\"buffer\":1");
+    wrong("no known kind", "\"componentType\":5126", "\"componentType\":5127");
+    wrong("no known kind", "\"VEC3\"", "\"MAT4\"");
+    wrong("no whole numbers", "\"componentType\":5123", "\"componentType\":5122");
+    wrong("not three numbers", "\"type\":\"VEC3\"", "\"type\":\"VEC2\"");
+    wrong("do not go with", "\"NORMAL\":1", "\"NORMAL\":2");
+    wrong("accessor 9", "\"POSITION\":0", "\"POSITION\":9");
+    wrong("mesh 3", "\"mesh\":0", "\"mesh\":3");
+    wrong("floor) has a material", "\"material\":0", "\"material\":1");
+    wrong("node 7", "\"children\":[1]", "\"children\":[7]");
+    wrong("twice", "\"children\":[1]", "\"children\":[1,1]");
+    wrong("twice", "\"mesh\":0", "\"mesh\":0,\"children\":[0]");
+    wrong("no sound place", "\"scale\":[2,2,2]", "\"scale\":[2,2]");
+    wrong("no sound place", "\"scale\":[2,2,2]", "\"rotation\":[0,0,0,0]");
+    wrong("no sound place", "\"scale\":[2,2,2]", "\"scale\":[2,2,1e999]");
+    wrong("metres away", "\"scale\":[2,2,2]", "\"scale\":[2,2,1e9]");
+    wrong("stone) has no sound colour", "[1,0.5,0,1]", "[1,0.5,0]");
+    wrong("alphaMode", "\"doubleSided\":true", "\"alphaMode\":\"GLASS\"");
+    wrong("a texture that the file does not", "\"index\":0", "\"index\":1");
+    wrong("no PNG image", "\"source\":0,", "");
+    wrong("image 4", "\"source\":0", "\"source\":4");
+    wrong("a sampler", "\"sampler\":0", "\"sampler\":2");
+    wrong("wood) is in a file of its own", "\"bufferView\":5", "\"uri\":\"wood.png\"");
+    wrong("wood) is no PNG", "\"bufferView\":5", "\"bufferView\":3");
+    wrong("no triangles", "\"scene\":0", "\"scene\":1");
+    wrong("no triangles", "\"material\":0", "\"mode\":1");
+    wrong("JSON is broken", "\"scene\":0,", "\"scene\":0,,");
+    wrong("JSON is broken", "\"scene\":0", "\"scene\" 0");
+    fresh();
+    for (i = 0; i < 70; i++) strcpy(json + i, "[");
+    refused("nested too deep");
+    /* One small mesh in very many nodes: no memory is asked for before the limits. */
+    fresh();
+    change("\"nodes\":[0]", "\"nodes\":[0,2");
+    size = strlen(json);
+    {
+        static char many[1 << 21];
+        size_t at = 0;
+        char *tail = strstr(json, "}],\"nodes\"");
+        for (i = 3; i < 20002; i++) at += (size_t)sprintf(many + at, ",%d", i);
+        strcpy(many + at, "]");
+        strcat(many, tail);
+        strcpy(tail, many);
+        at = 0;
+        for (i = 2; i < 20002; i++) at += (size_t)sprintf(many + at, "{\"mesh\":0},");
+        tail = strstr(json, "\"nodes\":[{") + 9;
+        strcat(many, tail);
+        strcpy(tail, many);
+    }
+    refused("more than 16384 objects");
+    /* The images: what is no PNG by its first bytes, and one that says it is enormous. */
+    fresh();
+    size = pack(json);
+    {
+        uint8_t *image = file + size - data_size + 156, kept[24];
+        memcpy(kept, image, sizeof(kept));
+        image[0] = 0xFF, image[1] = 0xD8;
+        CHECK(!read_of(size) && strstr(why, "wood) is a JPEG"));
+        memcpy(image, "RIFF1234WEBP", 12);
+        CHECK(!read_of(size) && strstr(why, "wood) is a WebP"));
+        memcpy(image, kept, sizeof(kept));
+        image[18] = 0x7F; /* the width; the checksum is wrong then, too */
+        CHECK(!read_of(size));
+    }
+    size = pack(json);
+    for (i = 0; i < (int)size; i += i < 64 ? 1 : 97) {
+        GlbScene *s = read_of((size_t)i);
+        CHECK(!s); /* cut short anywhere */
+        Glb_Free(s);
+    }
+    file[4] = 1;
+    CHECK(!read_of(size) && strstr(why, "glTF 1"));
+    file[0] = 'x';
+    CHECK(!read_of(size) && strstr(why, "no .glb"));
+    CHECK(!Glb_Read(file, size, NULL, 0)); /* nobody asked why */
+}
+
+static uint32_t state = 1;
+static uint32_t any(uint32_t below)
+{
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    return state % below;
+}
+
+/* Bytes and numbers changed at random: how many were still scenes. */
+static int shaken(long rounds)
+{
+    static const char *const numbers[] = {"0", "1", "2", "3", "5", "-1", "4294967295", "2147483647", "65535", "1e30", "-1e30", "1e-40", "0.5", "48", "49", "64", "5121",
+                                          "5123", "5125", "5126", "null", "[]", "{}", "\"x\"", "true"};
+    long round;
+    int kept = 0;
+    for (round = 0; round < rounds; round++) {
+        size_t size;
+        GlbScene *s;
+        int k, changes = 1 + (int)any(4);
+        fresh();
+        for (k = 0; k < changes; k++) { /* a number of the JSON's for another, or a member's name lost */
+            const size_t length = strlen(json);
+            size_t at = any((uint32_t)length), end;
+            static char rest[8192];
+            while (at < length && !((json[at] >= '0' && json[at] <= '9') && strchr(":[,", json[at - 1]))) at++;
+            if (at >= length || length > 6000) continue;
+            for (end = at; strchr("0123456789.e-", json[end]); end++) continue;
+            strcpy(rest, json + end);
+            strcpy(json + at, numbers[any(sizeof(numbers) / sizeof(numbers[0]))]);
+            strcat(json, rest);
+        }
+        size = pack(json);
+        for (k = (int)any(4); k > 0; k--) file[any((uint32_t)size)] = (uint8_t)any(256);
+        if (!any(8)) size = any((uint32_t)size);
+        s = read_of(size);
+        if (s && !sound(s)) {
+            printf("round %ld: a scene that is not sound\n", round);
+            failures++;
+        }
+        if (!s && !why[0]) {
+            printf("round %ld: refused and no reason\n", round);
+            failures++;
+        }
+        kept += s != NULL;
+        Glb_Free(s);
+    }
+    return kept;
+}
+
+int main(int count, char **arguments)
+{
+    const long rounds = count > 1 ? atol(arguments[1]) : 20000;
+    int kept;
+    if (count > 2) state = (uint32_t)atol(arguments[2]) | 1;
+    make_data();
+    taken();
+    broken();
+    kept = shaken(rounds);
+    CHECK(kept > rounds / 100 && kept < rounds); /* it tries both sides */
+    printf("glb: %d failures; %ld changed files, %d still scenes\n", failures, rounds, kept);
+    return failures != 0;
+}

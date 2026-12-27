@@ -983,6 +983,15 @@ if(BUILD_TESTING)
         target_compile_options(memories_model_check_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
     endif()
     add_test(NAME pc_model_check COMMAND memories_model_check_test)
+    # A mod's .glb file (src/pc/models/glb.c): what is made of it, what is refused, and files changed at random.
+    add_executable(memories_glb_test tests/pc/glb_test.c src/pc/models/glb.c)
+    target_include_directories(memories_glb_test PRIVATE src)
+    target_link_libraries(memories_glb_test PRIVATE PNG::PNG)
+    if(NOT MSVC)
+        target_link_libraries(memories_glb_test PRIVATE m)
+        target_compile_options(memories_glb_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    add_test(NAME pc_glb COMMAND memories_glb_test)
     # The game's side of it (src/pc/models/lua_models.c), over stand-ins of the service and the cards: its structures are the
     # console's, so a 32-bit program, on Linux.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
