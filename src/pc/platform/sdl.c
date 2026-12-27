@@ -4035,6 +4035,7 @@ int Platform_Open(const char *title)
         Monitor_Fact("gpu", "no OpenGL: SDL renderer %s", SDL_GetRendererName(renderer));
         LOG(LOG_WINDOW, "SDL fallback renderer %s, video %s", SDL_GetRendererName(renderer), SDL_GetCurrentVideoDriver());
     }
+    Menu_FirstPicture();
     /* present_pass.c: the desktop presenter, or OpenGL ES 3 */
     Menu_SetPresentPass(use_gl ? MENU_PRESENT_PASS_ALL : es_effects ? MENU_PRESENT_PASS_ES : 0);
     /* The mods, now there is a window to show them on: a big one takes

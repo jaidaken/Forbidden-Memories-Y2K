@@ -212,6 +212,10 @@ void Menu_SetPlatformItems(int windows, int window_modes, int update_check);
  * it, or at console resolution, the Video menu's HD items could show
  * nothing: they are dimmed with the reason beside them. */
 void Menu_SetHdPicture(int on);
+/* Once, when the window's first picture pass is known (Menu_SetHdPicture): a new install (Settings_NewInstall) that has
+ * none starts at the console's resolution instead of 2x. So does one whose pass stops, or cannot make the 2x picture,
+ * in that first run, and without the notice of Menu_ScaleRefused: the player chose nothing. */
+void Menu_FirstPicture(void);
 /* GlPicture_ModelsRefused: Video > 3D models on the GPU says why it is off. */
 void Menu_SetModelsRefused(int how);
 /* Whether the backend runs the present pass (present_pass.h: the desktop

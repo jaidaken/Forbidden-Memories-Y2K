@@ -274,6 +274,7 @@ int main(int argc, char **argv)
     if (getenv("MEMORIES_EXPORT_LANGUAGES")) {
         return Language_Export(getenv("MEMORIES_EXPORT_LANGUAGES"));   /* tools/pc/export_languages.py */
     }
+    Settings_FirstStart();   /* before anything is written in the user directory */
     {
         /* This process may become the crash monitor, with the game its child. */
         int status;

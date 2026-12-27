@@ -3147,7 +3147,8 @@ ones loaded after it.
 ### Internal resolution
 
 Video > Resolution > Console resolution / Internal 2x, 4x, 8x (the `internal_scale`
-setting, `MEMORIES_INTERNAL_SCALE=N`, 1, 2, 4 or 8) shows a picture of the
+setting, `MEMORIES_INTERNAL_SCALE=N`, 1, 2, 4 or 8; a new install starts at 2x,
+"What a new install starts at" below) shows a picture of the
 whole of VRAM at N x N pixels per VRAM word in 24-bit color instead of
 VRAM. VRAM itself stays exactly what the console's would be: the game reads
 it back and states hold it, and the 1x frame the smoke fixtures hash is
@@ -3178,6 +3179,39 @@ card burn and a script scene are not on screen together. It is the only
 display-to-texture MoveImage that needs one: the others in the game copy
 texture to texture (the model animations, texture tints) or shuffle the
 movie's frame to 0,256, and a capture for each of them would evict this one.
+
+#### What a new install starts at
+
+Internal 2x, since the GPU then does the drawing. On a Galaxy A22 a duel's
+frame takes 12.7 ms at 1x and 9.5 at 2x; ten 3D monsters run at 30 frames a
+second at 1x and 60 at 2x; five 3D battles at 30 at both, 23 to 24 ms
+against 29, with short dips in two attacks at 2x.
+
+It is not the setting's default, which stays 1 (`settings.c`): whoever has the
+game already keeps what they had, also without a saved value. `Settings_FirstStart`
+is the first thing `main` does, before the crash monitor's process or anything
+else writes a file. Only where there is no `settings.txt` and the user directory
+is missing or empty does it write one: `internal_scale=2` and `new_install=1`.
+Every start leaves something there (`reports/`), so a player who never changed a
+setting, and has no settings file for it, is told from a new one. A settings
+file without the key is 1x as well, and so is a game whose settings file is
+named (`MEMORIES_SETTINGS`, as the tests do) or a headless one: nothing is written
+for them.
+
+`new_install` stays until the first start that gets a window (the first may end
+at the disc's dialog). There `Menu_FirstPicture` takes it away and saves the
+settings whole. Without the picture pass (no OpenGL 3 or OpenGL ES 3, the x11
+backend) it saves 1x instead, since the software GPU drawing 2x costs far more;
+so it does when the pass stops in that run (a lost context that does not come
+back) or cannot make the 2x picture, and then without the notice other refusals
+give: the player chose nothing. From then on the value is the player's like any
+other, and a refusal is told as ever. A resolution picked in the menu during that
+run ends all this.
+
+A replay carries no resolution, so old ones play as recorded. Deleting the user
+directory, or a portable copy with no `user/` yet, is a new install;
+deleting `settings.txt` alone is not, and gives 1x. `tests/pc/first_start_test.c` has the
+cases; `tools/pc/test_first_start.py` starts the game in them.
 
 A line is the console's one-pixel line made N
 times thicker, one quad covering each picture pixel once (`line_quad` in

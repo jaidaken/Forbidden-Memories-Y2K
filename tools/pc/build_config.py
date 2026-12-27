@@ -185,6 +185,7 @@ NOT_LENT_TO_MODS = {"SoftGpu_VramRaw", "SoftGpu_SettleObserver", "SoftGpu_SetDef
                     "Mods_ReplayHeld", "Mods_ReplayChanged", "Mods_ReplayDifferences", "Mods_ReplayHash",
                     "Mods_ReplaySetLine", "Mods_ReplaySettingsLine", "Mods_LookOnly", "Mods_DataHash",
                     "Paths_SetModDataDir", "Paths_ModDataDir", "Settings_Hold", "Settings_SetNow", "Settings_LookHolds",
+                    "Settings_FirstStart", "Settings_NewInstall", "Settings_StartScale",
                     "Mods_HasPictures", "Mods_ReplayPictures", "Mods_ReplayPicturesDiffer", "Mods_ReplayPicturesLine",
                     "Recorder_DeckSlots", "Recorder_ReplayState", "Recorder_Frame", "Settings_GetPending",
                     "ReplayFile_SnapshotModData", "ReplayFile_DropModDataSnapshots", "ReplayFile_AddModData",

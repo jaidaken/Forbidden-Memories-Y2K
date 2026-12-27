@@ -454,6 +454,7 @@ int Platform_Open(const char *title)
     XSizeHints hints;
     ControlsRuntime_Init();
     Menu_LoadSettings(); /* the volume and scale apply with or without a window */
+    if (!getenv("MEMORIES_HEADLESS")) Menu_FirstPicture();
     if (getenv("MEMORIES_HEADLESS")) {
         return 0;
     }

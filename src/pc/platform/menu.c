@@ -1086,6 +1086,8 @@ void Menu_LoadSettings(void)
 }
 
 static void update_hd_items(void);
+/* A new install's first run, until the player picks a resolution (Menu_FirstPicture). */
+static int starting;
 
 static void setting_changed(SettingId id, int value)
 {
@@ -1097,7 +1099,7 @@ static void setting_changed(SettingId id, int value)
     case SET_AUDIO_INTERPOLATION: Spu_SetInterpolation((SpuInterpolation)value); break;
     case SET_AUDIO_REVERB: Spu_SetReverbOutput(value); break;
     case SET_SCALE: Platform_SetScale(value); break;
-    case SET_INTERNAL_SCALE: Memories_SetInternalScale(value); update_hd_items(); break;
+    case SET_INTERNAL_SCALE: starting = 0; Memories_SetInternalScale(value); update_hd_items(); break;
     case SET_SPEED: Platform_SetClockRate(value); break;
     case SET_FPS: Platform_SetPresentCap(value); break;
     case SET_MENU_SCALE: Platform_ApplyDisplaySettings(); break;
@@ -1272,14 +1274,29 @@ static void update_resolution_rows(void)
  * told in the same notice. */
 static int notice_top, notice_low, notice_why, notice_fallback;
 
+static void start_at_console(void)
+{
+    starting = 0;
+    LOG(LOG_MENU, "a new install without the 2x picture: it starts at the console's resolution");
+    Settings_StartScale(1);
+    Settings_Save();
+    Memories_SetInternalScale(Settings_Get(SET_INTERNAL_SCALE));
+}
+
 void Menu_ScaleRefused(int refused, int fallback, int why)
 {
-    int scale;
+    int scale, quiet = starting && fallback < 2;
     for (scale = refused; scale <= 8; scale++) {
         if (scale >= 2 && !refused_why[scale]) refused_why[scale] = why;
     }
     scale_ceiling = fallback;
     update_resolution_rows();
+    if (quiet) {
+        start_at_console();
+        update_hd_items();
+        changed = 1;
+        return;
+    }
     if (!notice_top) {
         notice_top = refused;
         notice_why = why;
@@ -1401,6 +1418,16 @@ void Menu_SetModelsRefused(int how)
 void Menu_SetHdPicture(int on)
 {
     hd_picture = !!on;
+    if (starting && !on) start_at_console();
+    update_hd_items();
+}
+
+void Menu_FirstPicture(void)
+{
+    if (!Settings_NewInstall()) return;
+    starting = 1;
+    if (hd_picture) Settings_Save();
+    else start_at_console();
     update_hd_items();
 }
 

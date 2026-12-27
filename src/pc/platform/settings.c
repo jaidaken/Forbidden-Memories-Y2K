@@ -1,6 +1,7 @@
 #include "settings.h"
 #include "paths.h"
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
@@ -13,6 +14,7 @@
 #define MAX_KEY 256
 #define MAX_LINE 1024
 #define MAX_OBSERVERS 8
+#define NEW_INSTALL "new_install"   /* a named key: Settings_FirstStart */
 
 typedef struct {
     const char *key;
@@ -147,7 +149,7 @@ static const SettingInfo info[SET_COUNT] = {
     /* Audio > Reverb: 1 the console's reverb on the music (spu_reverb.h), 0
      * the dry mix the port had before it. */
     [SET_AUDIO_REVERB] = {"audio_reverb", NULL, "MEMORIES_AUDIO_REVERB", NULL, 1, 0, 1},
-    /* Pixels drawn per VRAM word each way (soft_gpu.h, SoftGpu_SetScale): 1 is the console's. */
+    /* Pixels drawn per VRAM word each way (soft_gpu.h, SoftGpu_SetScale): 1 is the console's. A new install starts at 2 (Settings_FirstStart). */
     [SET_INTERNAL_SCALE] = {"internal_scale", NULL, "MEMORIES_INTERNAL_SCALE", NULL, 1, 1, 8},
     /* 1: Game > Deck slots and F6 keep and switch decks (src/pc/saves/deck_menu.c). */
     [SET_DECK_SLOTS] = {"deck_slots", NULL, "MEMORIES_DECK_SLOTS", NULL, 1, 0, 1},
@@ -427,6 +429,45 @@ void Settings_Load(void)
     for (id = 0; id < SET_COUNT; id++) {
         if (!overridden[id]) values[id] = under_look(id, values[id]);
     }
+}
+
+/* Whether the folder is missing or has nothing in it. */
+static int empty_folder(const char *path)
+{
+    DIR *folder = opendir(path);
+    struct dirent *item;
+    int empty = 1;
+    if (!folder) return errno == ENOENT;
+    while (empty && (item = readdir(folder)) != NULL) empty = !strcmp(item->d_name, ".") || !strcmp(item->d_name, "..");
+    closedir(folder);
+    return empty;
+}
+
+void Settings_FirstStart(void)
+{
+    const char *named_path = getenv("MEMORIES_SETTINGS"), *path;
+    FILE *file;
+    if (getenv("MEMORIES_HEADLESS") || (named_path && *named_path)) return;
+    path = settings_path();
+    Paths_MigrateLegacySaves();   /* an older build's settings count as this one's */
+    if (!empty_folder(Paths_UserDir()) || Paths_MakeDirs(Paths_UserDir())) return;
+    if (!(file = fopen(path, "w"))) return;   /* the first save says why */
+    fprintf(file, "%s=2\n%s=1\n", info[SET_INTERNAL_SCALE].key, NEW_INSTALL);
+    if (fclose(file)) remove(path);
+}
+
+int Settings_NewInstall(void)
+{
+    if (!Settings_GetNamed(NEW_INSTALL, 0)) return 0;
+    Settings_RemoveNamed(NEW_INSTALL);
+    return 1;
+}
+
+void Settings_StartScale(int scale)
+{
+    SettingId id = SET_INTERNAL_SCALE;
+    stored[id] = clamp(id, scale);
+    if (!overridden[id] && !from_env[id]) values[id] = base[id] = under_look(id, stored[id]);
 }
 
 /* Keeps why a save failed, and says it on stderr (the crash reports' console

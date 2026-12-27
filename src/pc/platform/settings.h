@@ -88,6 +88,19 @@ typedef enum {
 } SettingId;
 
 void Settings_Load(void);
+#ifndef MEMORIES_MOD
+/* The first thing main does. A new install (nothing at all of the player's yet: no settings.txt and an empty user
+ * directory) gets a settings.txt of its own, Internal 2x and "new_install=1", before anything else is written there. An
+ * older one keeps what it had: a file without internal_scale, or no file beside its other files, is 1x. Nothing is made
+ * for a headless game or one whose settings file is named (MEMORIES_SETTINGS).
+ * Settings_NewInstall: 1 once, when the start that first has a window asks (menu.c, Menu_FirstPicture): the file is no
+ * more a new install's from its next save.
+ * Settings_StartScale: the resolution an install starts at, where 2x cannot be had: the player's value, as if it had
+ * been the file's (a variable's and the console look's stay over it). No observer is told. */
+void Settings_FirstStart(void);
+int Settings_NewInstall(void);
+void Settings_StartScale(int scale);
+#endif
 /* Returns nonzero after settings were successfully written. */
 int Settings_Save(void);
 /* Why the last save failed, "Could not save settings to <path>: <reason>."
