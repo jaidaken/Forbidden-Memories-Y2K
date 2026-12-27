@@ -29,7 +29,8 @@ does not know them) are written once a frame, after every mod's `frame()`
 | marker | where | what it does |
 |---|---|---|
 | `LEAVE` | first in the field's table (3) | what follows is not drawn, if the scene is |
-| `DRAW n` | first in the 3D scene's table (2), or where the pose says | the frame's scene `n`; after it, things lie on its ground |
+| `LEFT` | first in the 3D scene's table (2) | the field ends here |
+| `DRAW n` | after it, backdrops first, or where the pose says | the frame's scene `n`; after it, things lie on its ground |
 | `DEPTH e` | first in each entry of table 2 that has something | what follows is as far as entry `e` |
 | `END` | first in the interface's table (1) | nothing is tested any more |
 
@@ -44,8 +45,16 @@ with the first scene and freed with the last, invalidated as a flush binds the
 target, cleared where the scenes are drawn, and invalidated again at the end, so
 that a tile GPU neither loads nor stores it. Not cleared whole: the target is all
 of VRAM at the scale, and a clear has the GPU go through every tile of it. A
-flush in the middle of a list keeps it. A
-widescreen target has its own. The depth is 24 bits from 32 to 65,536 units.
+flush in the middle of a list keeps it. A widescreen target has its own. A scene
+with `behind` is drawn before the others, and its depths are cleared after it.
+The depth goes from 32 to 65,536 units, in 24 bits.
+
+It is as large as the picture it belongs to: 4096x2048 at 4x, 32 MB; times the
+samples of anti-aliasing, 128 MB at 4x with 4; 128 MB at 8x; and a smaller one for
+each widescreen target. A phone may end an app that takes too much rather than
+give an error, so there is a limit (`SCENE_DEPTH_MOST`): 64 MB on OpenGL ES, 512 on
+a desktop. Past it the depth has 16 bits, half the memory, and past that too the
+scene is not shown.
 
 The scene writes it; the game's 3D is tested and does not write, and keeps the
 table's order among itself:
@@ -83,8 +92,9 @@ its reach, else its end would be a line against the sky.
 
 The format is glTF 2.0; what is taken, left out and refused is at the top of
 `glb.h`. The file comes from anyone, so `Glb_Read` holds it to its limits before
-it asks for memory, counts what the nodes show before it is made (one mesh in
-20,000 nodes is refused in a millisecond), and every accessor and index is
+it asks for memory, counts what the nodes show before it is made, and bounds the
+work, too: every primitive gone to counts, also one that is left out, and no more
+than 256 members of an object are looked through. Every accessor and index is
 checked against what it reads. It has a JSON reader of its own: `json.c` takes
 whole numbers only, which the manifests' signature relies on. Colours are linear
 in the format and are turned into the screen's, as the picture multiplies there.

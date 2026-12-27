@@ -4072,14 +4072,15 @@ end
 ```
 
 `examples/mods/lua-scene` is this with an island and its sky. The GPU draws it with a depth for every pixel, so the game's 3D stands *in* it: a monster, a
-card or a shadow behind a column is hidden by it. It costs the game next to nothing: tens of thousands of triangles hold 60 frames a second on a phone.
+card or a shadow behind a column is hidden by it. Measured on a Samsung Galaxy A22 at Internal 4x with ten monsters on the field, a scene
+of 16,310 triangles took 13.4 ms a frame against 13.1 without it: 60 frames a second in both. With 2x anti-aliasing that phone makes 15 against 21.
 
 - **Size and place.** A metre is 100 units of the field. The middle of the mat is Blender's origin, the ground the cards stand on is height 0, and what is in
   front in Blender (towards -Y) is on the player's side. The cards stand within 1.5 metres to each side and 2 up and down the field.
 - **What is taken.** Meshes with the place, turn and size of their objects; vertex colours; of a material its base colour (a colour, a PNG image, or both), its
   alpha (opaque, cut out, or blended), whether both sides are seen ("Backface Culling" off), "unlit", and how the image is repeated, moved and smoothed.
 - **What is left out**, and named by `load` and in the log: animations, armatures (the mesh stands as it was modelled), shape keys, lines and points, and
-  all other textures (normal, metal, roughness, light).
+  all other textures (normal, metal, roughness, light), and triangle strips and fans, which Blender does not write.
 - **What is refused**, with the reason: images that are not PNG (a JPEG has to be saved as a PNG in Blender, Image > Save As), files outside the .glb,
   compression (Draco: leave *Compression* off).
 - **How much.** 200,000 triangles, 600,000 vertices and 64 MB (an object counts as often as it is shown); 64 images of 2048 x 2048 at most, 64 MB of them,
@@ -4090,7 +4091,7 @@ card or a shadow behind a column is hidden by it. It costs the game next to noth
 |---|---|
 | `yfm.model.load("umi.glb")` | its number, and what of it is left out, if anything; or `nil` and why. A file that the script has already is not read again: it is the same number |
 | `yfm.model.draw(scene[, where])` | puts it into this frame: `true`, or `false` when the game does not show such a field now. Eight a frame, of all the mods |
-| `yfm.model.shown()` | whether the picture shows such files as it is now; else `false` and why. For what a script shows, not for the rules: it is another in the next player's game, or in a replay |
+| `yfm.model.shown()` | whether the picture shows such files as it is now; else `false` and why. For what a script shows, not for the rules: it is another in the next player's game, or in a replay. `false` as well when the phone or the card has no memory for it at this resolution: the depth buffer is as large as the whole picture |
 | `yfm.model.free(scene)` | lets go of the file, for the whole script: there is one of each, however often it was loaded. `load` reads it again (and so takes a file that has changed) |
 | `yfm.model.has(scene)` | whether the script has it. The other functions of `yfm.model` are not for a .glb file |
 
@@ -4103,8 +4104,8 @@ card or a shadow behind a column is hidden by it. It costs the game next to noth
 | `sky` | what is behind it: `0xRRGGBB`, or `{above, horizon}`. Black without it |
 | `edge` | how much of the scene fades into the horizon at its rim, 0 to 100 percent of the way there. Without it 25 for one that is wide and flat, a landscape, and 0 for any other: a scene with a sky of its own in the file says `edge = 0` if its rim is dark |
 | `light` | `false`: the colours as they are in the file, for light that is painted on. Else there is light from above |
-| `behind` | `true`: everything of the game's is drawn over it, as over its own field, whatever stands between |
-| `table`, `depth` | the entry of the drawing order it goes to; without it before all of the 3D scene, or in `view = "screen"` in front of it |
+| `behind` | `true`: a backdrop. It is drawn first, everything of the game's and every other scene over it, and it hides nothing |
+| `table`, `depth` | the entry of the drawing order it goes to, as a model's: what is farther in that order is drawn before it. Without it the scene is before all of the 3D scene, or in `view = "screen"` in front of it. Not together with `sky` or `behind` |
 
 It follows the game: it comes up and darkens with the field. What blends in it (water, glass) hides nothing: a monster behind it is drawn over it. What `fade`
 makes thin does hide what is behind. The lines of the zones are the game's field's: when the player picks a zone from above, only the cursor tells
@@ -4112,13 +4113,14 @@ where it is, so draw some on your ground.
 
 **Where it is not shown.** Scenes are in the OpenGL picture only, at Internal 2x and up, with Video > 3D models on the GPU on (off on macOS at first). Else the
 player sees the game's own field, with nothing for the script to do; one that wants something else there asks `shown()` and draws a model of a
-[record](#the-record). The game itself never knows: what it computes, a save state and a replay are the same with and without it. 
+[record](#the-record). The game itself never knows: what it computes, a save state and a replay are the same whether it is shown or not.
 
 **Save states.** A file's number is always the same, so it may be in a `local`, as above, or in `yfm.state`. Loading a state takes no file away from the script.
 One that the script had when the state was made and does not have now, let go since or in a new run, is read again, if there is room for it beside those it has.
 
 **From C.** `ModelService_LoadScene(owner, bytes, size, why, sizeof(why))`, `ModelService_ScenePose(&pose)`, `ModelService_DrawScene(owner, scene, &pose)`,
 `ModelService_SceneShown(why, sizeof(why))` and `ModelService_Free`, in `pc/models/model_service.h`, with the owner that `ModelService_Owner("mod-id")` gives.
+`MEMORIES_MOD_API` has no number for them: a game from before them does not load a mod that calls them, and its status names the function that is missing.
 
 **Pictures among them.** A flat picture is drawn with the models, behind and before them by its depth:
 
