@@ -28,6 +28,7 @@
 #include "serif.h"
 #include "text.h"
 #include "pc/platform/settings.h"
+#include "pc/platform/platform.h"
 #include "pc/render/soft_gpu.h"
 #include "pc/cards/art.h"
 #include "pc/cards/title_font.h"
@@ -910,7 +911,14 @@ static int title_place(int page_x, int page_y, int u, int v, int wanted, int pw,
     for (c = name; *c; c++) hash = (hash ^ (unsigned char)*c) * 16777619u;
     font = TitleFont_Of(upload->card, &size);   /* its frame style's own */
     for (c = font; *c; c++) hash = (hash ^ (unsigned char)*c) * 16777619u;
-    if (*font) hash = (hash ^ (unsigned)size) * 16777619u;
+    if (!*font) {
+        float title_height = CARD_TITLE_HEIGHT * Platform_PictureVerticalScale();
+        /* Projected cards can occupy less space than their full title plate. */
+        if (ph && ph < CARD_TITLE_HEIGHT * wanted)
+            title_height *= (float)ph / (CARD_TITLE_HEIGHT * wanted);
+        size = title_height >= 42 ? 10 : title_height >= 28 ? 11 : 13;
+    }
+    hash = (hash ^ (unsigned)size) * 16777619u;
     if (wanted != factor && !make_atlas(wanted)) return 0;
     title_clock++;
     for (i = 0; i < TITLE_PLACES; i++) {
@@ -923,10 +931,10 @@ static int title_place(int page_x, int page_y, int u, int v, int wanted, int pw,
         int y0 = (TITLE_TOP + oldest / TITLES_ACROSS) * CELL * factor, y;
         for (y = 0; y < CELL * factor; y++) memset(atlas + (size_t)(y0 + y) * side + x0, 0, (size_t)CARD_TITLE_WIDTH * factor);
         titles[oldest].card = 0;
-        if (!(pw ? (*font ? CardArt_TitleSizedIn(font, size, name, pw, ph, atlas + (size_t)y0 * side + x0, side)
-                          : CardArt_TitleSized(name, pw, ph, atlas + (size_t)y0 * side + x0, side))
-                 : *font ? CardArt_TitlePictureIn(font, size, name, factor, atlas + (size_t)y0 * side + x0, side)
-                         : CardArt_TitlePicture(name, factor, atlas + (size_t)y0 * side + x0, side))) {
+        if (!CardArt_TitleSizedIn(font, size, name,
+                                  pw ? pw : CARD_TITLE_WIDTH * factor,
+                                  ph ? ph : CARD_TITLE_HEIGHT * factor,
+                                  atlas + (size_t)y0 * side + x0, side)) {
             return 0;
         }
         if (y0 < first_dirty || last_dirty < first_dirty) first_dirty = y0;

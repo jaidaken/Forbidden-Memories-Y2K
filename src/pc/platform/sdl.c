@@ -4288,6 +4288,12 @@ int Platform_ReadWidePicture(uint32_t *out, int x, int y, int w, int h, int wide
 
 int Platform_ShouldQuit(void) { return quit; }
 void Platform_RequestQuit(void) { quit = 1; }
+/* Logical window units keep typography consistent across DPI settings. */
+float Platform_PictureVerticalScale(void)
+{
+    return logical_h > 0 ? layout.dst.h / logical_h : 0;
+}
+
 int Platform_Widescreen(void) { return Settings_Get(SET_ASPECT) == 2; }
 int Platform_StateSlot(void) { return state_slot; }
 void Platform_SetStateSlot(int slot)

@@ -1195,7 +1195,7 @@ static int set_name(FT_Face own, int size, const char *name, int width, int heig
     const char *c = name;
     FT_Face serif = CardArt_SerifFace(), used = NULL, last = NULL;
     if (width < 1 || height < 1) return 0;
-    if (serif && !request_size(serif, 13, height)) serif = NULL;
+    if (serif && !request_size(serif, !own && size > 0 ? size : 13, height)) serif = NULL;
     if (own && !request_size(own, size, height)) own = NULL;
     if (!own && !serif) return 0;
     /* Drawn with `above` rows over the plate, for marks that reach past
@@ -1352,8 +1352,9 @@ int CardArt_TitleSized(const char *name, int width, int height, unsigned char *i
 
 int CardArt_TitleSizedIn(const char *font, int size, const char *name, int width, int height, unsigned char *indices, int pitch)
 {
-    FT_Face own = own_face(font);
-    return own ? picture_from_name(own, size, name, width, height, indices, pitch) : 0;
+    FT_Face own = *font ? own_face(font) : NULL;
+    if (*font && !own) return 0;
+    return picture_from_name(own, size, name, width, height, indices, pitch);
 }
 
 int CardArt_TitlePictureIn(const char *font, int size, const char *name, int factor, unsigned char *indices, int pitch)
