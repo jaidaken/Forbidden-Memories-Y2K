@@ -97,6 +97,34 @@ def after(arguments, name, settings, state):
     return [(value, path.read_bytes()) for _, value, path in run.looks]
 
 
+def menu_rows(arguments, raised):
+    """The Video menu's rows, from the log as it opens: which are dimmed, and what they say."""
+    held = {"Video | Resolution", "Video | HD text", "Video | Fast HD pack drawing", "Video | 3D models on the GPU", "Video | Anti-aliasing",
+            "Video | Precise geometry", "Effects | xBR pixel smoothing"} | {f"Resolution | {row}" for row in ("Console resolution", "Internal 2x", "Internal 4x")}
+    problems = []
+    for name, settings, env, live in (("off", raised, {}, held), ("on", {**raised, "original_look": 1}, {}, set()),
+                                      ("on, a variable", {**raised, "original_look": 1}, {"MEMORIES_INTERNAL_SCALE": "2"},
+                                       {row for row in held if "Resolution" in row or "Fast" in row})):
+        run = Run(arguments, "menu-" + name.replace(", ", "-").replace(" ", "-"), settings,
+                  {"MEMORIES_TRACE": "menu", "MEMORIES_SDL_SCRIPT": "40:key:f10,44:key:right", **env})
+        with run.game as game:
+            game.wait_until(lambda g: g.frame >= 60, 3000)
+        rows = {}
+        for line in game.log_path.read_text(errors="replace").splitlines():
+            if "row: " in line:
+                menu, label, state, hint = (line.split("row: ", 1)[1] + " ").split(" | ")
+                rows[f"{menu} | {label}"] = (state, hint.strip())
+        for row in sorted(held):
+            want = ("live",) if row in live else ("dimmed", "set by Original console look")
+            if rows.get(row, ())[:len(want)] != want:
+                problems.append(f"the look {name}: {row} is {rows.get(row)}, not {want}")
+        said = {row for row, (state, hint) in rows.items() if hint == "set by Original console look"}
+        if said - held - {"Resolution | Internal 8x"} - {row for row in said if row.split(" | ")[0] in ("Anti-aliasing", "Precise geometry")}:
+            problems.append(f"the look {name}: it holds rows it should not: {sorted(said)}")
+    print("the menu's rows:", "; ".join(problems) or "ok", flush=True)
+    return problems
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--executable", type=Path, default=ROOT / "tmp/pc/game32/memories-pc")
@@ -115,6 +143,7 @@ def main():
             problems.append(what)
             print("WRONG:", what, flush=True)
 
+    problems += menu_rows(arguments, raised)
     first = Run(arguments, "raised", raised, {}).play()
     marks = first.marks
     changes = []   # (from, until): the switch on
