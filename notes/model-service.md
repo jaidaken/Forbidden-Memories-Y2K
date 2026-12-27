@@ -39,6 +39,9 @@ for each call. This note is what it does not say.
   (`notes/gpu-models.md`): the drivers leave them out, a marker goes into the
   scratch table for them, and all that the service counts and measures is what it
   was.
+- **A mod's own scenes** (`notes/gpu-scenes.md`) are kept elsewhere
+  (`src/pc/render/gpu_scene.c`), under handles of the same numbering. There is
+  nothing of the game in one, so a loaded state leaves them with their owners.
 - **A drawing poses the parts.** `Model_SeekSlotAnimation` and
   `Model_UpdateSlotAnimation` only set the parts' sequences; `Model_DrawSlot`
   interpolates them as it draws (libhmd's interpolation is a primitive) and

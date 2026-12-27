@@ -1,0 +1,112 @@
+# A mod's own big scenes (.glb)
+
+One glTF binary file of a mod's, of up to 200,000 triangles, drawn by the GPU
+with a depth for every pixel: a field of the modder's own, or a thing on it.
+What a modder writes is in `notes/modding.md`, "A scene of your own"; a C mod's
+calls are `ModelService_LoadScene` and its neighbours in
+`src/pc/models/model_service.h`. `examples/mods/lua-scene` is a whole one.
+
+- `src/pc/models/glb.{h,c}`: the file, checked, into a flat scene.
+- `src/pc/render/gpu_scene.{h,c}`: who has which, a frame's poses, the markers.
+- `src/pc/render/gl_scene.inc`: OpenGL.
+- `src/pc/models/model_service.c`: `ModelService_DrawScene` and the frame's end.
+
+## The game's side never knows who draws
+
+A scene drawn in a frame is a few markers of 16 bytes in the frame's tables:
+always the same words, with the same move of the packet cursor, whether the
+picture shows it or not. The game's field is sorted as ever and rastered into
+VRAM; the OpenGL picture alone leaves it out, between two markers, and only when
+it does draw the scene. So VRAM, the game's memory, a state and a replay are the
+same at 1x, with the software picture, on a system or with a setting that shows
+none, and there the player sees the game's field with nothing for the script to
+do.
+
+The markers (command 0, 0xD3, two words whose top byte is 0: NOPs to whoever
+does not know them) are written once a frame, after every mod's `frame()`
+(`Mods_ModelsFrame`), so it does not matter which mod draws first:
+
+| marker | where | what it does |
+|---|---|---|
+| `LEAVE` | first in the field's table (3) | what follows is not drawn, if the scene is |
+| `DRAW n` | first in the 3D scene's table (2), or where the pose says | the frame's scene `n`; after it, things lie on its ground |
+| `DEPTH e` | first in each entry of table 2 that has something | what follows is as far as entry `e` |
+| `END` | first in the interface's table (1) | nothing is tested any more |
+
+A pose is found by the game's own count of frames and its index in the frame,
+in a ring of 128. A marker in a state that is loaded draws nothing when its pose
+is gone: for a frame the game's field is there.
+
+## Depth
+
+On the picture's own framebuffer, so that everything stays one render pass: made
+with the first scene and freed with the last, cleared whole as a flush binds the
+target, invalidated at its end. A flush in the middle of a list keeps it. A
+widescreen target has its own. The depth is 24 bits from 32 to 65,536 units.
+
+The scene writes it; the game's 3D is tested and does not write, and keeps the
+table's order among itself:
+
+- a model the GPU draws, by each corner's depth, 12 units nearer (`scene_depth`
+  in its vertex shader, 0 without a scene);
+- the shadows, which are all in the farthest entry, by the depth of the ground,
+  y 0, moved 8 up (`ground` in the picture's vertex shader, 0 for all else);
+- everything else, cards, models made of polygons, effects, quads, by its
+  entry: a card's is a sixteenth of its distance, and so is that of a model's
+  whole run. One depth for a run is `glDepthRange`, so no shader knows of it. A
+  card lies 24 units over the ground, more than it is deep on the screen;
+- nothing from entry 0x400 on: the game's flat pictures are around 0x800, which
+  is a layer and no distance. The cards seen from above are such pictures, and
+  so is the cursor: they lie over the scene.
+
+What is wrong with that: an effect's beam, or a card in the air, is as far
+everywhere as its entry says. `over` has no depth of the game's field: a part of
+the scene that is below the board's top is seen through it.
+
+## Light, fades, the edge
+
+The scene's colours are multiplied by how bright the game has its field: slot
+2's ambient light (`Model_DrawSlot`), by which it hides, brings up and darkens
+it, and which an attack's effects change. While the field is still drawn as wires
+at the start of a duel, the scene comes in over it. A scene that is not whole
+(`fade`) is drawn twice, its depths first, so that only its nearest surfaces are
+seen through; and the game's field stays under it.
+
+A scene wide and flat (more than 600 units from its middle to its side, and less
+than half of that high) fades into the horizon's colour over the last quarter of
+its reach, else its end would be a line against the sky.
+
+## The file
+
+The format is glTF 2.0; what is taken, left out and refused is at the top of
+`glb.h`. The file comes from anyone, so `Glb_Read` holds it to its limits before
+it asks for memory, counts what the nodes show before it is made (one mesh in
+20,000 nodes is refused in a millisecond), and every accessor and index is
+checked against what it reads. It has a JSON reader of its own: `json.c` takes
+whole numbers only, which the manifests' signature relies on. Colours are linear
+in the format and are turned into the screen's, as the picture multiplies there.
+
+## Is it shown
+
+`GpuScene_SetPicture`, at each replay: OpenGL, Internal 2x and up, Video > 3D
+models on the GPU (off on macOS at first, as the models are). An OpenGL error, or no
+room for the depth buffer or a scene, turns scenes off until there is another
+context or scale, three times at the most; the log says why, and so does
+`yfm.model.shown()`. A lost context (a phone's app in the background) forgets
+the GPU's side, and the next replay puts it there again from the scene in
+memory.
+
+## Looking at it
+
+`MEMORIES_TRACE=frames`: per 120 replays the scenes drawn, their triangles and
+calls, and how many runs were tested against them; `apart` are those that should
+have been and could not, 0 as a rule.
+
+Tests: `tests/pc/glb_test.c` (the reader, and files changed at random: `glb_test
+ROUNDS SEED` does more), `tests/pc/gpu_scene_test.c` (the markers),
+`tests/pc/model_service_test.c`, `tests/pc/lua_model_test.c`,
+`tools/pc/test_gpu_scenes.py` (the game with a disc). `make_scene.py` of the
+example makes a scene of any size to measure with.
+
+That a marker in the ordering table is what the replay draws in place comes from
+pull request #636 (Syzzle07).
