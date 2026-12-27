@@ -131,18 +131,21 @@ static int fight_moved;
 static ViewState fight_view;
 
 /* What a save state keeps of the mod (register_state): the monsters standing
- * on the field, the summons under way and the counters the glow and the cache
- * go by. A load puts them back (restore), models and all, so that its first
- * frame draws what the game that saved it drew next; before, the models were
- * read again at that frame, which took it a VBlank each, and a replay parted
- * there from its recording (notes/replays.md). A fight is not in it: a load
- * into one drops it, as reset does. No pointers, and the same layout in every
- * build: a state's bytes are the file's. */
-#define SAVED_VERSION 2
+ * on the field, where each is in its rest, the summons under way and the
+ * counters the glow and the cache go by. A load puts them back (restore),
+ * models and all, so that its first frame draws what the game that saved it
+ * drew next; before, the models were read again at that frame, which took it
+ * a VBlank each, and a replay parted there from its recording
+ * (notes/replays.md). A fight is not in it: a load into one drops it, as reset
+ * does, and it begins again. Of a fight on the field only the duel camera is,
+ * as the fight found it (fight_view): the state's own is where the fight had
+ * it, and one begun from there would go in twice and leave it there. No
+ * pointers, and the same layout in every build: a state's bytes are the
+ * file's. */
+#define SAVED_VERSION 3
 typedef struct {
-    s32 card, position;          /* 0 for a free entry */
-    s32 model;                   /* its handle, which its polygons in the state go by */
-    u32 used, packet_bytes;
+    ModelSaved model;            /* .model, the card, is 0 for a free entry */
+    u32 used;
     s32 scale, natural, raw[3], body[3];
 } SavedMonster;
 typedef struct {
@@ -150,9 +153,10 @@ typedef struct {
     u32 frame, art_frame;
     SavedMonster monsters[CACHE]; /* by cache entry */
     struct { s32 card, landed, y; u32 settled, elapsed; } summons[SUMMON_ZONES];
+    struct { s32 moved, distance, angle, x, y, z; } camera; /* fight_moved, and fight_view with it */
 } Saved;
 static Saved saved;
-_Static_assert(sizeof(Saved) == 12 + CACHE * 52 + SUMMON_ZONES * 20, "the saved state has padding");
+_Static_assert(sizeof(Saved) == 12 + CACHE * 72 + SUMMON_ZONES * 20 + 24, "the saved state has padding");
 
 static void reset(void)
 {
@@ -161,7 +165,7 @@ static void reset(void)
     memset(cache, 0, sizeof(cache));
     dimmed[0] = dimmed[1] = NULL; /* a state was loaded over them */
     memset(summons, 0, sizeof(summons));
-    fight_moved = 0; /* the state brought its own camera */
+    fight_moved = 0; /* the state brought its own camera (restore) */
     attack_finish();
     FieldArt_Reset();
 }
@@ -2013,14 +2017,9 @@ static void keep(void)
     for (i = 0; i < CACHE; i++) {
         const Monster *monster = &cache[i];
         SavedMonster *to = &saved.monsters[i];
-        ModelSaved model;
         if (!monster->card || monster->tag) continue;   /* a fighter's goes with its fight */
-        if (!ModelService_Save(self, monster->model, &model)) continue;
-        to->card = monster->card;
-        to->position = monster->position;
-        to->model = monster->model;
+        if (!ModelService_Save(self, monster->model, &to->model)) continue;
         to->used = monster->used;
-        to->packet_bytes = model.packets;
         to->scale = monster->scale;
         to->natural = monster->natural;
         to->raw[0] = monster->raw_x, to->raw[1] = monster->raw_y, to->raw[2] = monster->raw_z;
@@ -2032,6 +2031,14 @@ static void keep(void)
         saved.summons[i].y = summons[i].y;
         saved.summons[i].settled = summons[i].settled;
         saved.summons[i].elapsed = summons[i].elapsed;
+    }
+    if (fight_moved) {
+        saved.camera.moved = 1;
+        saved.camera.distance = fight_view.distance;
+        saved.camera.angle = fight_view.angle;
+        saved.camera.x = fight_view.view.vrx;
+        saved.camera.y = fight_view.view.vry;
+        saved.camera.z = fight_view.view.vrz;
     }
 }
 
@@ -2047,9 +2054,9 @@ static void restore(void)
     for (any = 0; any < 2; any++) {
         for (i = 0; i < CACHE; i++) {
             const SavedMonster *from = &saved.monsters[i];
-            ModelSaved model = {.handle = any ? 0 : from->model, .model = from->card, .stance = from->position != 0,
-                                .packets = from->packet_bytes};
-            if (from->card > 0 && from->scale > 0 && !cache[i].model && (any || from->model > 0)) {
+            ModelSaved model = from->model;
+            if (any) model.handle = 0;
+            if (model.model > 0 && from->scale > 0 && !cache[i].model && (any || model.handle > 0)) {
                 cache[i].model = ModelService_Restore(self, &model);
             }
         }
@@ -2060,8 +2067,8 @@ static void restore(void)
         if (!monster->model) {
             continue;   /* drawn again, it is read then, as it always was */
         }
-        monster->card = from->card;
-        monster->position = from->position != 0;
+        monster->card = from->model.model;
+        monster->position = from->model.stance;
         monster->tag = 0;
         monster->battle_scale = 0;
         monster->used = from->used;
@@ -2079,6 +2086,15 @@ static void restore(void)
     }
     frame = saved.frame;
     FieldArt_SetFrame(saved.art_frame);
+    if (saved.camera.moved) {
+        fight_view.distance = (s16)saved.camera.distance;
+        fight_view.angle = (s16)saved.camera.angle;
+        fight_view.view.vrx = saved.camera.x;
+        fight_view.view.vry = saved.camera.y;
+        fight_view.view.vrz = saved.camera.z;
+        fight_moved = 1;
+        fight_restore();
+    }
 }
 
 static void state_event(MemoriesModEvent *event)

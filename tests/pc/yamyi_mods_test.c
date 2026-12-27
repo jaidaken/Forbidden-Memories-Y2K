@@ -10,6 +10,7 @@ LibraryState gLibrary_State;
 const char *const Tables_DuelistNames[40] = {"", "Opponent"};
 static u16 edited[724];
 static int uploads;
+static YamyiColors state;
 /* PE linkers retain references from the module entry point even though this
  * harness only calls its scoring helpers. These game hooks must never run. */
 void Text_ExpandSelectedCardInfo(DuelEffectChannel *object) { (void)object; assert(0); }
@@ -57,7 +58,7 @@ int main(void)
     assert(read_multiplier("99999999999999999999999999999999999") == MULT_MAX);
     read_color_line("bad", "7 (-1,20,30)"); assert(!custom_set[7]);
     read_color_line("good", "7 (0,20,30)"); assert(custom_set[7] && custom_rgb[7][1] == 20);
-    host = &test_host; config_done = 1; card_count = gCard_nCount; duelist_count = 1;
+    host = &test_host; kept = &state; config_done = 1; card_count = gCard_nCount; duelist_count = 1;
     card_color = calloc(card_count + 1, 1); card_color_set = calloc(card_count + 1, 1);
     for (i = 0; i <= DUELIST_MAX; i++) duelist_mult[i] = -1;
     edited[1] = 2028; edited[723] = 20;
@@ -77,8 +78,8 @@ int main(void)
     assert(tier_score(1, 1, 20) == 0);
     memset(card_color_set, 0, card_count + 1); apply_tiers();
     assert(card_color[723] == 2); /* Zero score is still droppable. */
-    custom_set[7] = 1; have_original_ramps = 1; ramps_done = 1; colors_removed();
-    assert(uploads == 1 && !ramps_done && !have_original_ramps);
+    state.painted = 1u << 7; have_original_ramps = 1; ramps_done = 1; colors_removed();
+    assert(uploads == 1 && !ramps_done && !state.painted);
     colors_removed(); assert(uploads == 1);
     free(drop_weights); free(card_color); free(card_color_set);
     puts("Yamyi Mods: parsing, edited/added-card drops, score sorting and palette removal passed");
