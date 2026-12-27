@@ -67,7 +67,7 @@ int ModelService_LoadScene(int owner, const void *bytes, uint32_t size, char *wh
     }
     if (owner < 0 || !bytes || slot < 0 || own >= MODEL_SERVICE_SCENES_EACH) {
         say_why(why, why_size, owner < 0 ? "no such owner (ModelService_Owner)" : !bytes ? "no file was given"
-                               : slot < 0 ? "the mods have 16 .glb files loaded already" : "a mod has 8 .glb files at once");
+                               : slot < 0 ? "no room: the mods have 16 .glb files loaded already" : "no room: a mod has 8 .glb files at once");
         return 0;
     }
     if (!(scene = Glb_Read(AT(bytes, size), size, text, sizeof(text)))) { /* a mod's memory may be the guest's */
@@ -76,7 +76,7 @@ int ModelService_LoadScene(int owner, const void *bytes, uint32_t size, char *wh
     }
     if (scene->bytes > BYTES_MOST - all) {
         Glb_Free(scene);
-        say_why(why, why_size, "the mods' .glb files take more than 192 MB together: free one first");
+        say_why(why, why_size, "no room: the mods' .glb files take more than 192 MB together");
         return 0;
     }
     slots[slot].scene = scene;

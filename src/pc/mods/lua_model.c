@@ -41,6 +41,8 @@ typedef struct {
 /* A .glb file of the mod's. A loaded state takes none away: there is nothing of the game in it. */
 typedef struct {
     int handle, number;
+    int loose;      /* a loaded state did not have it, and it was not drawn nor loaded since: it makes room for another */
+    unsigned drawn; /* when it last was */
     char file[FILE_NAME];
 } Scene;
 
@@ -376,7 +378,7 @@ static int is_scene(const char *name)
     return length > 4 && end[0] == '.' && (end[1] | 32) == 'g' && (end[2] | 32) == 'l' && (end[3] | 32) == 'b';
 }
 
-/* The mod's file into the service: its handle there, or 0 and why. With one, `why` has what of the file is not shown. */
+/* The mod's file into the service: its handle there, or 0 and why (-1: giving another back would help). With one, `why` has what of the file is not shown. */
 static int read_scene(const Script *s, const char *file, char *why, size_t why_size)
 {
     const MemoriesLuaHost *host = MemoriesLua_Host(s->lua);
@@ -405,6 +407,7 @@ static int read_scene(const Script *s, const char *file, char *why, size_t why_s
         scene = size > SCENE_FILE_MOST ? 0 : s->service->load_scene(s->owner, bytes, (uint32_t)size, text, (int)sizeof(text));
         if (scene && !text[0]) why[0] = '\0';
         else snprintf(why, why_size, scene ? "%.80s: left out: %s" : "%.80s: %s", file, text);
+        if (!scene && !strncmp(text, "no room", 7)) scene = -1;
     }
     free(bytes);
     return scene;
@@ -426,25 +429,55 @@ static int scene_place(const Script *s, int number)
     return -1;
 }
 
+#define SCENES_FULL "a script has 8 .glb files at once"
+/* Lets go of the loose one that was drawn longest ago: 0 when there is none. */
+static int make_room(Script *s)
+{
+    Scene *old = NULL;
+    for (Scene *one = s->scenes; one < s->scenes + SCENES; one++)
+        if (one->handle && one->loose && (!old || one->drawn < old->drawn)) old = one;
+    if (!old) return 0;
+    s->service->free(s->owner, old->handle);
+    memset(old, 0, sizeof(*old));
+    return 1;
+}
+
+/* A file that the script does not have into a place of its own, loose ones making room for it: the place, or NULL and why. */
+static Scene *scene_in(Script *s, const char *file, char *why, size_t why_size)
+{
+    for (;;) {
+        Scene *place = s->scenes;
+        int handle = -1;
+        while (place < s->scenes + SCENES && place->handle) place++;
+        if (place == s->scenes + SCENES) snprintf(why, why_size, SCENES_FULL);
+        else handle = read_scene(s, file, why, why_size);
+        if (handle > 0) {
+            *place = (Scene){.handle = handle, .number = scene_number(file)};
+            memcpy(place->file, file, strlen(file) + 1); /* read_scene has seen to its length */
+            return place;
+        }
+        if (!handle || !make_room(s)) return NULL;
+    }
+}
+
 static int scene_load(lua_State *L, const char *name)
 {
     Script *s = mine(L);
     const MemoriesLuaHost *host = MemoriesLua_Host(s->lua);
     char why[512];
     const int number = scene_number(name);
-    int i = scene_place(s, number), handle;
+    const int i = scene_place(s, number);
+    int place;
     if (i >= 0) { /* it has it already */
         if (strcmp(s->scenes[i].file, name)) return refused(L, "two files of the script's have names of one number: give one another name");
+        s->scenes[i].loose = 0;
         lua_pushinteger(L, number);
         return 1;
     }
-    for (i = 0; i < SCENES && s->scenes[i].handle; i++) continue;
-    if (i == SCENES) return refused(L, "a script has 8 .glb files at once");
+    for (place = 0; place < SCENES && s->scenes[place].handle && !s->scenes[place].loose; place++) continue;
+    if (place == SCENES) return refused(L, SCENES_FULL);
     MemoriesLua_ChargeBytes(L, COST_LOAD * 16);
-    if (!(handle = read_scene(s, name, why, sizeof(why)))) return refused(L, why);
-    s->scenes[i].handle = handle;
-    s->scenes[i].number = number;
-    memcpy(s->scenes[i].file, name, strlen(name) + 1); /* read_scene has seen to its length */
+    if (!scene_in(s, name, why, sizeof(why))) return refused(L, why);
     if (why[0] && host->log) host->log(host->context, why);
     lua_pushinteger(L, number);
     if (!why[0]) return 1;
@@ -507,11 +540,14 @@ static void scene_pose_at(lua_State *L, int index, ScenePose *pose)
 }
 
 /* yfm.model.draw(a .glb file's number[, where]): whether it has its place in this frame. */
-static int scene_draw(lua_State *L, const MemoriesLuaModels *service, const Scene *scene)
+static int scene_draw(lua_State *L, const MemoriesLuaModels *service, Scene *scene)
 {
+    static unsigned drawings;
     ScenePose pose;
     int drawn;
     scene_pose_at(L, 2, &pose);
+    scene->loose = 0;
+    scene->drawn = ++drawings;
     drawn = in_pass(L, service, pose.view);
     if (drawn) {
         inside++;
@@ -844,7 +880,7 @@ static int model_field(lua_State *L)
 static int model_draw(lua_State *L)
 {
     const MemoriesLuaModels *service = ready(L);
-    const Scene *scene = scene_of(L, 1);
+    Scene *scene = scene_of(L, 1);
     return scene ? scene_draw(L, service, scene) : draw_or_measure(L, 1);
 }
 static int model_bounds(lua_State *L) { return draw_or_measure(L, 0); }
@@ -1106,21 +1142,20 @@ static int bring_back(Script *s, const MemoriesLuaModels *service, const Kept *f
     return 1;
 }
 
-/* The .glb files that the script had when the state was made. Those it has now stay, whether the state has them or not; one that
- * only the state has is read again, under its number. */
+/* The .glb files that the script had when the state was made. One that only the state has is read again, under its number. Those
+ * it has now stay, but what the state does not have is loose until the script draws or loads it again: its yfm.state may know it no
+ * more, and a script that has one at a time would come to its eighth. */
 static void scenes_back(Script *s, const KeptScene *kept, int count)
 {
     const MemoriesLuaHost *host = MemoriesLua_Host(s->lua);
+    for (int i = 0; i < SCENES; i++) {
+        s->scenes[i].loose = 1;
+        for (int k = 0; k < count; k++) if (kept[k].number == s->scenes[i].number) s->scenes[i].loose = 0;
+    }
     for (int k = 0; k < count; k++) {
-        char why[512] = "the script has 8 others by now", text[640];
-        int i = 0;
+        char why[512], text[640];
         if (!memchr(kept[k].file, 0, FILE_NAME) || kept[k].number != scene_number(kept[k].file) || scene_place(s, kept[k].number) >= 0) continue;
-        while (i < SCENES && s->scenes[i].handle) i++;
-        if (i < SCENES && (s->scenes[i].handle = read_scene(s, kept[k].file, why, sizeof(why))) != 0) {
-            s->scenes[i].number = kept[k].number;
-            memcpy(s->scenes[i].file, kept[k].file, FILE_NAME);
-            continue;
-        }
+        if (scene_in(s, kept[k].file, why, sizeof(why))) continue;
         snprintf(text, sizeof(text), "%.63s of the save state could not be loaded again: %s", kept[k].file, why);
         if (host->log) host->log(host->context, text);
     }

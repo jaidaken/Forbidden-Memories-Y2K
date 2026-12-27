@@ -277,14 +277,17 @@ static int its_cosine(int a) { return a == 0 ? 4096 : a == 2048 ? -4096 : a == 5
 static ScenePose scene_posed;
 static uint32_t scene_size;
 static int scene_loads, scene_drawn, not_shown;
+static int scene_room = MODEL_SERVICE_SCENES; /* how many of all the mods' fit in their memory */
 static int its_load_scene(int owner, const void *bytes, uint32_t size, char *why, int why_size)
 {
     const char *text = bytes;
-    const int good = size >= 3 && !memcmp(text, "glb", 3), handle = good ? ModelHandles_Take(&scene_pool, owner, 0) : 0;
+    const int good = size >= 3 && !memcmp(text, "glb", 3), full = ModelHandles_Held(&scene_pool, owner) >= scene_room;
+    const int handle = good && !full ? ModelHandles_Take(&scene_pool, owner, 0) : 0;
     call('G');
     scene_loads++;
     scene_size = size;
-    snprintf(why, (size_t)why_size, "%.*s", good ? (size > 40 ? 0 : (int)size - 3) : 20, good ? text + 3 : "it is no .glb file");
+    if (good && !handle) snprintf(why, (size_t)why_size, "no room: they take too much together");
+    else snprintf(why, (size_t)why_size, "%.*s", good ? (size > 40 ? 0 : (int)size - 3) : 20, good ? text + 3 : "it is no .glb file");
     return handle;
 }
 static int its_draw_scene(int owner, int handle, const ScenePose *pose)
@@ -1066,11 +1069,24 @@ static void scenes(void)
         assert(!scenes_held());
         memcpy(kept, whole, sizeof(kept));
     }
+    /* ...and one number that is another name's. */
+    {
+        static unsigned char whole[sizeof(kept)];
+        unsigned char *at = kept;
+        memcpy(whole, kept, sizeof(kept));
+        while (memcmp(at, "YFMG", 4)) at++;
+        at[8] ^= 1;
+        script("yfm.state = {}");
+        load_state();
+        well();
+        assert(scenes_held() == 1);
+        memcpy(kept, whole, sizeof(kept));
+    }
     /* More than there is room for. */
     script("yfm.state = {} function init() end local n = 0 function frame() n = n + 1 if n == 1 then for i = 4, 9 do yfm.model.load('n' .. i .. '.glb') end yfm.model.load('large.glb') end end");
     frames(1);
     assert(scenes_held() == 7);
-    load_state(); /* of its two, one still fits */
+    load_state(); /* one of the seven makes room for the state's second */
     well();
     assert(scenes_held() == 8);
     /* Its file is gone by then: the number has no model, and the script is told by has(). */
@@ -1083,6 +1099,41 @@ static void scenes(void)
     load_state();
     well();
     write_text("mods/one/umi.glb", "glb");
+    /* A script that has one arena at a time, its number in yfm.state, and the state with the first loaded again and again: what no
+     * state and no drawing knows of any more makes room, for what is loaded as for what comes back, by number and by memory. */
+    for (int most = 8; most >= 2; most -= 6) {
+        static const char arenas[] =
+            "yfm.state = {} local turn, M = 0, yfm.model\n"
+            "function frame() local s = yfm.state s.a = s.a or assert(M.load('n4.glb')) M.draw(s.a) end\n"
+            "yfm.on('damage', function() turn = turn + 1 M.free(yfm.state.a) yfm.state.a = assert(M.load(({'n5', 'n6', 'n7', 'n8', 'n9', 'umi', 'other', 'moves', 'large', 'sub/B'})[turn] .. (turn == 10 and '.GLB' or '.glb'))) end)";
+        scene_room = most;
+        script(arenas);
+        frames(1);
+        save_state();
+        for (int turn = 0; turn < 10; turn++) {
+            Mods_DamageLife(1, 8000, 1, 0);
+            frames(1);
+            load_state();
+            frames(1);
+            well();
+            assert(scenes_held() <= most && scenes_held() >= (turn < most - 1 ? turn + 2 : most));
+        }
+    }
+    /* What is drawn, or loaded again, after a load is not let go; and without a load nothing is. */
+    scene_room = 2;
+    script("yfm.state = {} local M, n, a, b = yfm.model, 0 function frame() n = n + 1 if n == 1 then return end a, b = a or M.load('n4.glb'), b or M.load('n5.glb')\n"
+           "if n > 2 then M.draw(a) M.load('n5.glb') local c, why = M.load('n6.glb') assert(c == nil and why:find('no room') and M.has(a) and M.has(b)) end end");
+    frames(1);
+    save_state();
+    frames(1);
+    load_state();
+    frames(2);
+    well();
+    scene_room = MODEL_SERVICE_SCENES;
+    /* Two names of one number (found by trying): the second is refused, and the first is what it was. */
+    write_text("mods/one/c45211.glb", "glb");
+    write_text("mods/one/c59994.glb", "glb");
+    in_frame("local u = M.load('c45211.glb') local v, why = M.load('c59994.glb') assert(u and v == nil and why:find('one number') and M.draw(u))");
     /* The notes' own example, its number in a local, in a script that has a yfm.state for something else: a state from before the
      * scene was there, and then round after round of save, a new process, and load. */
     {

@@ -225,7 +225,7 @@ int ModelService_DrawPicture(int owner, int handle, const ModelQuad *quad);
 
 /* `size` bytes of a .glb file, which the caller keeps. Its handle, and in
  * `why` what of the file is left out ("" nothing); or 0 and why it cannot be
- * had. It takes the time that reading its images does: some to a hundred
+ * had, which begins with "no room" when giving another back would help. It takes the time that reading its images does: some to a hundred
  * milliseconds. ModelService_Free gives it back. */
 int ModelService_LoadScene(int owner, const void *bytes, uint32_t size, char *why, int why_size);
 /* 1 when the picture draws scenes as it is now, or 0 and why not (it may be
