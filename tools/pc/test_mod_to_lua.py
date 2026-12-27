@@ -34,12 +34,19 @@ def flags_for(bits):
             "-DLANGUAGE_C", "-I", os.path.join(ROOT, "src"), "-I", os.path.join(ROOT, "tests", "pc"), "-fno-pie", *(["-msse2", "-mfpmath=sse"] if bits == 32 else [])]
 
 
+def link(command, program):
+    """clang compiling and linking in one go puts its objects in TMPDIR, and takes each % of that path for a character to draw
+    by lot: a folder with one in its name is not found. So the objects go beside the program, by a path without folders."""
+    return subprocess.run([*command, "-o", os.path.abspath(program)], capture_output=True, text=True, cwd=os.path.dirname(os.path.abspath(program)),
+                          env={**os.environ, "TMPDIR": "."})
+
+
 def build_objects(clang, out, bits, driver="run.c"):
     """run.c and the script runtime: what every program has. (the compiler, the objects)."""
     sources = [os.path.join(HERE, driver), *(os.path.join(ROOT, one) for one in RUNTIME), *sorted(glob.glob(os.path.join(ROOT, "src/pc/third_party/lua/*.c")))]
 
     def one(source):
-        target = os.path.join(out, f"{bits}-{os.path.basename(os.path.dirname(source))}-{os.path.basename(source)}.o")
+        target = os.path.join(os.path.abspath(out), f"{bits}-{os.path.basename(os.path.dirname(source))}-{os.path.basename(source)}.o")
         done = subprocess.run([clang, *flags_for(bits), "-c", source, "-o", target], capture_output=True, text=True)
         return target, done.returncode, done.stderr
     with concurrent.futures.ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
@@ -53,8 +60,7 @@ def build_objects(clang, out, bits, driver="run.c"):
 def build_with(objects, folder, bits, *more):
     """The program: the .c files of a folder, with the rest."""
     program = os.path.join(folder, f"run{bits}")
-    done = subprocess.run([objects[0], *flags_for(bits), *more, *sorted(glob.glob(os.path.join(folder, "*.c"))), *objects[1], "-no-pie", "-s", "-lm", "-o", program],
-                          capture_output=True, text=True)
+    done = link([objects[0], *flags_for(bits), *more, *sorted(glob.glob(os.path.join(os.path.abspath(folder), "*.c"))), *objects[1], "-no-pie", "-s", "-lm"], program)
     if done.returncode:
         sys.exit(done.stderr)
     return program
@@ -421,7 +427,7 @@ def checker(work, scripts):
     os.makedirs(work, exist_ok=True)
     clang, lua = find_clang(), sorted(glob.glob(os.path.join(ROOT, "src/pc/third_party/lua/*.c")))
     program = os.path.join(work, "load")
-    done = subprocess.run([clang, *flags_for(64), "-O0", os.path.join(HERE, "load.c"), *lua, "-no-pie", "-lm", "-o", program], capture_output=True, text=True)
+    done = link([clang, *flags_for(64), "-O0", os.path.join(HERE, "load.c"), *lua, "-no-pie", "-lm"], program)
     if done.returncode:
         return [f"load.c: {done.stderr[-400:]}"]
     r, given, said, bad = random.Random(1), [], [], []
