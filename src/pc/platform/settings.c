@@ -22,6 +22,11 @@ typedef struct {
     int def, min, max;
 } SettingInfo;
 
+#ifdef __APPLE__
+#define GPU_MODELS_AT_FIRST 0
+#else
+#define GPU_MODELS_AT_FIRST 1
+#endif
 static const SettingInfo info[SET_COUNT] = {
     [SET_FUSION_HELPER] = {"fusion_helper", NULL, "MEMORIES_FUSION_HELPER", NULL, 0, 0, 1},
     /* View > Free Duel progress (src/pc/cards/free_duel_progress.h): owned
@@ -164,6 +169,10 @@ static const SettingInfo info[SET_COUNT] = {
     /* Samples a pixel of the OpenGL picture is drawn with: 0 (off), 2, 4, 8
      * (gl_picture.c). */
     [SET_MSAA] = {"msaa", NULL, "MEMORIES_MSAA", NULL, 0, 0, 8},
+    /* Video > 3D models on the GPU: 1, the models drawn for mods (3D Monsters' and a script's) are drawn by the GPU at
+     * Internal 2x and up, the same picture for less of the CPU; 0, as the console draws them, polygon by polygon on the
+     * CPU (render/gpu_model.h). Not yet tried on macOS, so off there until it is turned on. */
+    [SET_GPU_MODELS] = {"gpu_models", NULL, "MEMORIES_GPU_MODELS", NULL, GPU_MODELS_AT_FIRST, 0, 1},
     /* 0 Off, 1 Textures (fixes affine texture warping; libgpu.c, pgxp.h). */
     [SET_PGXP] = {"pgxp", NULL, "MEMORIES_PGXP", NULL, 0, 0, 1},
 };

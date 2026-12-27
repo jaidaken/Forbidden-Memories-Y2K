@@ -11,6 +11,7 @@
 #include "pc/platform/menu.h"
 #include "pc/platform/credits.h"
 #include "pc/render/soft_gpu.h"
+#include "pc/render/gpu_model.h"
 #include "pc/sdk/display.h"
 #include <stdio.h>
 #include <time.h>
@@ -566,6 +567,20 @@ __attribute__((noinline)) static int draw_pending(void)
         if (++draws == 120) {
             LOG(LOG_FRAMES, "draws: %u us, %u words per DrawOTag", total_us / 120, total_words / 120);
             draws = total_us = total_words = 0;
+            {
+                GpuModelStats models;
+                GpuModel_Stats(&models);
+                if (models.poses || models.taken || models.refused) {
+                    LOG(LOG_FRAMES, "models on the GPU over 120 DrawOTags: %u poses (%.1f us each), %u markers, %u made polygons "
+                        "on the CPU; %u meshes taken, %u refused, %u undone", models.poses,
+                        models.poses ? (double)models.us / models.poses : 0.0, models.markers, models.expanded, models.taken,
+                        models.refused, models.undone);
+                }
+                if (models.compared) {
+                    LOG(LOG_FRAMES, "models on the GPU, their polygons against the drivers': %u models, %u not the same",
+                        models.compared, models.wrong);
+                }
+            }
             if (SoftGpu_Deferred()) {
                 /* The deferred raster, over the same 120 DrawOTags: what
                  * it kept back and what became of it, and the time its
@@ -659,6 +674,7 @@ void DrawOTag(u32 *list)
     /* The list's words are copied out: the mods' packet area is free for the
      * next frame's polygons (memory.h). */
     Memories_ModPacketsFrame();
+    GpuModel_Frame();
     /* PGXP (pgxp.h): the frame's words that are vertices projected since the
      * last DrawOTag, with where they really are: those the game's drawing
      * wrote by address, the rest by value; then the next frame's. Below

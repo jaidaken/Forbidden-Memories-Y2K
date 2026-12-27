@@ -184,6 +184,7 @@ static void beside(void)
     EXPECT(BattleModels_BeginSort(0, &saved) == 0);
     gGraphics_pPacketWorkCursor = base + 2 * GRAPHICS_PACKET_BUFFER_SIZE - 32000;
     EXPECT(BattleModels_BeginSort(0, &saved) < 0);
+    EXPECT(!BattleModels_SortingMonster()); /* no EndSort comes: the field, drawn next, is not taken for a monster */
     no_area = 0;
     /* A model lent to the slot has its own way (model_service.c). */
     gModel_aSlots[0].entries = (void *)(uintptr_t)0x90000100u;
@@ -290,6 +291,12 @@ int main(void)
 {
     stamped(0);   /* bank 17 */
     stamped(1);   /* bank 18 */
+    for (s32 slot = 0; slot < 4; slot++) { /* a monster's slot, and not the field's, only while it is sorted */
+        s32 kept = 0, begun = BattleModels_BeginSort(slot, &kept);
+        EXPECT(begun == 0 && BattleModels_SortingMonster() == (slot < 2));
+        BattleModels_EndSort(begun, kept);
+        EXPECT(!BattleModels_SortingMonster());
+    }
     beside();
     deep();
     watched();
