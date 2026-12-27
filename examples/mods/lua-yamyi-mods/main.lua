@@ -301,6 +301,13 @@ end
 -- file builds is the white row's shades in that colour, so it keeps the dark outline of every glyph.
 local RAMP_X, RAMP_Y, RAMP_AT, RAMP_BYTES = 640, 232, 0xB61000, 32
 local function each_ramp() return yfm.state.ramps:gmatch("(.)(.)(.)(.)") end
+-- yfm.state.left: [slot] = true, the rows there that another file built and ours does not (use_own); nil for none
+
+local function disc_row(slot) return archive(RAMP_AT + slot * RAMP_BYTES, RAMP_BYTES) end
+local function row_back(slot)
+    local row = disc_row(slot)
+    if row then upload(RAMP_X, RAMP_Y + slot, 16, 1, row) end
+end
 
 -- Puts our rows there, once: whether they are.
 local function paint()
@@ -317,6 +324,7 @@ local function paint()
             row[i] = string.pack("<I2", white[i] == 0 and 0 or shade == 0 and 0x8000 or shade) -- 0 is transparent, not black
         end
         upload(RAMP_X, RAMP_Y + slot, 16, 1, table.concat(row))
+        if yfm.state.left then yfm.state.left[slot] = nil end
         yfm.log("card-name-color: slot %d = %d,%d,%d", slot, r, g, b)
     end
     yfm.state.painted = true
@@ -363,22 +371,47 @@ game.hook("TextBox_Destroy", function(original, box)
 end)
 
 local function unpaint()
-    for at in pairs(yfm.state.names) do name_over(at) end
-    if not yfm.state.painted then return end
-    for slot in each_ramp() do
-        local row = archive(RAMP_AT + slot:byte() * RAMP_BYTES, RAMP_BYTES)
-        if row then upload(RAMP_X, RAMP_Y + slot:byte(), 16, 1, row) end
+    local state = yfm.state
+    for at in pairs(state.names) do name_over(at) end
+    if state.painted then for slot in each_ramp() do row_back(slot:byte()) end end
+    if state.left then for slot in pairs(state.left) do row_back(slot) end end
+    state.painted, state.left = false, nil
+end
+
+-- Each frame: the rows left of another file are the game's again once no box has a name in them. One that is empty on the disc
+-- stays: the game writes nothing in it, and a name whose box is on its description by now would be gone.
+local empty = {}
+local function give_back()
+    local left, used = yfm.state.left, {}
+    if not left then return end
+    for _, kept in pairs(yfm.state.names) do used[kept & 0xFF] = true end
+    for slot in pairs(left) do
+        if empty[slot] == nil then empty[slot] = (disc_row(slot) or ""):match("[^\0]") == nil end
+        if not used[slot] and not empty[slot] then
+            row_back(slot)
+            left[slot] = nil
+        end
     end
-    yfm.state.painted = false
+    if not next(left) then yfm.state.left = nil end
 end
 
 -- The colours that this game read are the ones drawn, also after a load: those of the state are the same unless the file or a mod
--- changed since, and stay until ours are read.
+-- changed since, and stay until ours are read. The names on the screen stay in the rows they were drawn with: ours are painted
+-- over the others at once, and one that ours does not build is left (give_back).
 local function use_own()
     local state = yfm.state
     if not own or state.cards == own.cards and state.ramps == own.ramps then return end
-    unpaint()
+    if not on("rarity_name_colors") then unpaint() end
+    if state.painted then
+        state.left = state.left or {}
+        for slot in each_ramp() do state.left[slot:byte()] = true end
+    end
     state.cards, state.ramps = own.cards, own.ramps
+    if state.left then
+        state.painted = false
+        paint()
+        give_back()
+    end
 end
 
 ---- The Library's table ---------------------------------------------------------------------------------------------------------
@@ -762,7 +795,7 @@ function frame()
         if not ran then error(why, 0) end
         use_own()
     end
-    if not on("rarity_name_colors") then unpaint() end
+    if on("rarity_name_colors") then give_back() else unpaint() end
     library_frame()
 end
 
