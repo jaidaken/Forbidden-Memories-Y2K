@@ -144,7 +144,7 @@ typedef struct {
     int speed;       /* the slot's own playback_speed */
     unsigned moved;  /* the pass its animation last moved on in */
     int fought;      /* its records may not be as they were loaded: an attack's module had them (ModelService_Effect) */
-    int drawn;       /* since it last moved: `still` and `sequences` are how it was before */
+    int drawn;       /* how many times since it last moved: `still` and `sequences` are how it was before */
     GsCOORDUNIT still[MODEL_SLOT_UNIT_COUNT];
     ModelSlotPart sequences[MODEL_SLOT_PART_COUNT];
     int shown_row, shown; /* the row and place its parts are posed at, row 0 for none */
@@ -1261,10 +1261,10 @@ static void draw_slot(Model *model)
 {
     if (!model->drawn) {
         parts_still(model, 0);
-        model->drawn = 1;
         model->shown_row = model->slot.current_animation_row;
         model->shown = model->slot.animation_position;
     }
+    model->drawn++;
     Model_DrawSlot(0);
 }
 
@@ -1840,7 +1840,7 @@ int ModelService_Save(int owner, int handle, ModelSaved *out)
     out->row = model->slot.current_animation_row;
     out->position = model->slot.animation_position;
     out->speed = model->slot.playback_speed;
-    out->shown_row = model->shown_row;
+    out->shown_row = model->drawn ? -model->drawn : model->shown_row;
     out->shown = model->shown;
     out->packets = model->packets;
     return 1;
@@ -1864,11 +1864,12 @@ static int row_holds(const Model *model, int row, int position)
            position <= model->slot.animation_duration_rows[row].max << 4;
 }
 
-/* The parts posed where they were last drawn, which ModelService_Body goes by,
- * with nothing of the drawing left: a loaded state's packets are in the
- * scratch area, still to be drawn, and its frame may still be written there,
- * which is why this does not go by ModelService_Begin. */
-static void show_again(int owner, int handle, Model *model, int row, int position)
+/* The parts as `times` drawings at that place left them, posed there, which
+ * ModelService_Body goes by, and their sequences as many steps along, with
+ * nothing of the drawing left: a loaded state's packets are in the scratch
+ * area, still to be drawn, and its frame may still be written there, which is
+ * why this does not go by ModelService_Begin. */
+static void show_again(int owner, int handle, Model *model, int row, int position, int times)
 {
     u8 *kept = malloc(GRAPHICS_PACKET_BUFFER_SIZE);
     ModelPose pose;
@@ -1880,7 +1881,9 @@ static void show_again(int owner, int handle, Model *model, int row, int positio
         pose.view = pass.view;
         pose_at(model, row, position);
         memcpy(kept, scratch, GRAPHICS_PACKET_BUFFER_SIZE);
-        ModelService_Bounds(owner, handle, &pose, &bounds);
+        while (times-- > 0) {
+            ModelService_Bounds(owner, handle, &pose, &bounds);
+        }
         memcpy(scratch, kept, GRAPHICS_PACKET_BUFFER_SIZE);
     }
     if (mine) {
@@ -1888,6 +1891,10 @@ static void show_again(int owner, int handle, Model *model, int row, int positio
     }
     free(kept);
 }
+
+/* The most drawings of one place that a load makes again: a model that is
+ * measured each frame and never drawn does not move, and has any number. */
+#define DRAWN_AGAIN 32
 
 int ModelService_Restore(int owner, const ModelSaved *from)
 {
@@ -1910,9 +1917,14 @@ int ModelService_Restore(int owner, const ModelSaved *from)
     model = model_of(owner, handle);
     if (row_holds(model, from->row, from->position)) {
         if (row_holds(model, from->shown_row, from->shown)) {
-            show_again(owner, handle, model, from->shown_row, from->shown);
+            show_again(owner, handle, model, from->shown_row, from->shown, 1);
         }
         pose_at(model, from->row, from->position);
+        if (from->shown_row < 0) {
+            /* Drawn again after it moved on, as one shown twice a frame is: the next drawing starts from there. */
+            show_again(owner, handle, model, from->row, from->position,
+                       from->shown_row < -DRAWN_AGAIN ? DRAWN_AGAIN : -from->shown_row);
+        }
         model->slot.playback_speed = (u8)within(from->speed, 0, SPEED_LARGEST);
     }
     model->packets = from->packets;

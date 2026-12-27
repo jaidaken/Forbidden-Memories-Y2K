@@ -351,14 +351,20 @@ void Model_DrawSlot(s32 index)
     gGraphics_pPacketWorkCursor = (u32)(uintptr_t)packet;
     if (takes) EXPECT(Memories_TakeModPackets(100) != NULL);
 }
-void Model_UpdateSlotAnimation(s32 index) { moved++; gModel_aSlots[index].animation_position += gModel_aSlots[index].playback_speed; }
+/* The parts' sequences begin at the place asked for: as Model_AdvanceSlotLoad above left them. */
+void Model_SeekSlotPartAnimation(ModelSlot *slot, s32 part, s32 row, u32 position) { (void)row; (void)position; slot->animation_sequences[part]->tframe = 40; }
+void Model_UpdateSlotAnimation(s32 index)
+{
+    moved++;
+    gModel_aSlots[index].animation_position += gModel_aSlots[index].playback_speed;
+    Model_SeekSlotPartAnimation(&gModel_aSlots[index], 0, 1, 0);
+}
 void Model_ControlSlotAnimation(s32 index, s32 row, s32 flag) { (void)flag; gModel_aSlots[index].active_animation_command_row = (u8)row; cues++; }
 void Model_SeekSlotAnimation(s32 index, s32 row, s32 frame)
 {
     gModel_aSlots[index].current_animation_row = (u8)row;
     gModel_aSlots[index].animation_position = (u16)(frame << 4);
 }
-void Model_SeekSlotPartAnimation(ModelSlot *slot, s32 part, s32 row, u32 position) { (void)slot; (void)part; (void)row; (void)position; }
 void Model_UpdateSlotControl(s32 index)
 {
     controls++;
@@ -766,6 +772,44 @@ static void moving(void)
     EXPECT(ModelService_Restore(A, &saved) == 2 && models[1].slot.current_animation_row == 1);
     saved.model = 0;
     EXPECT(!ModelService_Restore(A, &saved) && !ModelService_Restore(A, NULL));
+    ModelService_FreeOwner(A);
+}
+
+/* A model shown twice a frame has moved on after the first, and the second takes its parts a step from there: the next
+ * frame's first drawing goes on from that, after a load too. */
+static void drawn_again(void)
+{
+    ModelPose pose;
+    ModelSaved saved;
+    ModelBounds bounds;
+    int times, one;
+
+    ModelService_Pose(&pose);
+    for (times = 0; times < 4; times++) {
+        int i;
+        new_frame();
+        one = ModelService_Load(A, 1, 0);
+        EXPECT(ModelService_Begin(A, MODEL_VIEW_FIELD, 1) && ModelService_Draw(A, one, &pose, NULL));
+        for (i = 0; i < times; i++) EXPECT(ModelService_Draw(A, one, &pose, NULL));
+        ModelService_End(A);
+        EXPECT(sequences[0].tframe == 40 + times && ModelService_Save(A, one, &saved));
+        EXPECT(times ? saved.shown_row == -times && saved.shown == saved.position : saved.shown_row == 1 && saved.shown == 0);
+        ModelService_Forget(A);
+        EXPECT(ModelService_Restore(A, &saved) == one && sequences[0].tframe == 40 + times);
+        EXPECT(models[0].shown_row == 1 && models[0].shown == saved.shown && models[0].drawn == times);
+        ModelService_FreeOwner(A);
+    }
+    /* One that is only measured does not move on: there is an end to how often a load does it. */
+    one = ModelService_Load(A, 1, 0);
+    for (times = 0; times < 100; times++) ModelService_Bounds(A, one, &pose, &bounds);
+    EXPECT(ModelService_Save(A, one, &saved) && saved.shown_row == -100);
+    ModelService_Forget(A);
+    drawings = 0;
+    EXPECT(ModelService_Restore(A, &saved) == one && drawings == DRAWN_AGAIN);
+    ModelService_Forget(A);
+    saved.shown_row = (int32_t)0x80000000u; /* nothing a file says takes longer */
+    drawings = 0;
+    EXPECT(ModelService_Restore(A, &saved) == one && drawings == DRAWN_AGAIN);
     ModelService_FreeOwner(A);
 }
 
@@ -1386,6 +1430,7 @@ int main(void)
     drawing();
     pictures_drawn();
     moving();
+    drawn_again();
     effects();
     room_for_it();
     another_game();

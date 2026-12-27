@@ -4742,8 +4742,11 @@ order, and the picture is the same but for rare roundings of 1 or 2 levels,
 where a color interpolated across a polygon falls on a whole number (13
 pixels in the 7,107 pictures of the 3D Monsters replay on Mesa; none of
 30.6 million on a Samsung A22). On that phone (Mali-G52) at 4x, without a
-texture pack, a duel with ten 3D monsters went from 36.9 to 60 frames a
-second, and one without the mod from 46 to 60. `MEMORIES_GL_PLAIN=0` draws everything with the picture's program, to
+texture pack, a duel with ten 3D monsters takes 13.1 ms a frame and kept 60
+frames a second in each of nine starts. With the picture's program five of
+eight starts gave 58 to 59 (14 to 16 ms) and three 37 to 40 (25 to 27 ms), for
+a reason not known: two of these with a warmer battery, one not.
+`MEMORIES_GL_PLAIN=0` draws everything with the picture's program, to
 compare; `MEMORIES_TRACE=frames` says how many triangles were plain.
 
 ### Fast HD pack drawing

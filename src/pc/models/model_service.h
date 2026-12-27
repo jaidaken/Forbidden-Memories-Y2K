@@ -59,7 +59,8 @@ typedef struct {
     int32_t handle;            /* asks for the same one; 0 for any */
     int32_t model, stance;
     int32_t row, position, speed; /* row 0: from the start, as loaded */
-    int32_t shown_row, shown;     /* where it was last drawn, 0 for not yet */
+    int32_t shown_row, shown;     /* where it was last drawn, 0 for not yet; less than 0: where it is, and drawn or
+                                     measured there -shown_row times already */
     uint32_t packets;          /* the most room its polygons took */
 } ModelSaved;
 int ModelService_Save(int owner, int handle, ModelSaved *out);

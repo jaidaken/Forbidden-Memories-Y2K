@@ -61,7 +61,11 @@ for each call. This note is what it does not say.
   its own registered state and restores them, under the same numbers if it
   asks.
   With its `shown_row` the model is first posed where it was last drawn, so
-  that what is worked out from its body is right in the first frame.
+  that what is worked out from its body is right in the first frame. A model
+  drawn twice in a pass has moved on after the first, and the second left its
+  parts a step along from there, which the next frame's drawing starts from:
+  `shown_row` is then less than 0, how often it was, and the load draws it as
+  often again (32 times at most).
 - **An attack's effects** run a control module where a 3D battle has its own
   (0x8013A000). If anything but the service and that module writes there, the
   effects end and the memory is left as it is. The module is read from the
