@@ -41,7 +41,18 @@ def totals(log: str, pattern: str) -> int:
     return sum(map(int, re.findall(pattern, log)))
 
 
-def looks_mod(out):
+def mod_target(executable):
+    """build_mod.py's name for the C mods that this game loads: by its own word size."""
+    head = Path(executable).read_bytes()[:4096]
+    if head[:4] == b"\x7fELF":
+        return "i386" if head[4] == 1 else "x86_64-linux"
+    if head[:2] == b"MZ":
+        at = int.from_bytes(head[0x3C:0x40], "little")
+        return "x86_64-windows" if head[at + 4:at + 6] == b"\x64\x86" else "i386"
+    sys.exit(f"{executable}: no game whose C mods build_mod.py builds here")
+
+
+def looks_mod(out, executable):
     """The mod that draws in every look, built into the run's own user directory."""
     folder = out / "user/mods/model-looks"
     folder.mkdir(parents=True)
@@ -49,7 +60,7 @@ def looks_mod(out):
     keys = [{"key": key, "label": key, "type": "int", "default": 0, "min": 0, "max": 1000} for key in ("attack", "attacks")]
     (folder / "mod.json").write_text(json.dumps({"id": "model-looks", "name": "Model looks", "library": "model-looks", "enabled": True,
                                                  "settings": keys}))
-    subprocess.run([sys.executable, str(ROOT / "tools/pc/build_mod.py"), str(folder), "--target", "i386"], check=True,
+    subprocess.run([sys.executable, str(ROOT / "tools/pc/build_mod.py"), str(folder), "--target", mod_target(executable)], check=True,
                    stdout=subprocess.DEVNULL)
 
 
@@ -57,7 +68,7 @@ def play(executable, out, scale, settings, env, first, frames, turns, every, loo
     """The hashes of the frames looked at and the log; the pictures go to `out`."""
     seen, notes = [], []
     if looks:
-        looks_mod(out)
+        looks_mod(out, executable)
         settings = {"mod.model-looks": 1, **settings}
     settings = {"menu_scale": 1, "touch_controls": 0, "internal_scale": scale, "mod.3d-monsters": int(not looks),
                 **{f"mod.3d-monsters.{name}": value for name, value in FIGHTS.items()}, **settings}

@@ -7459,6 +7459,7 @@ void Mods_DrawFrame(void)
             MemoriesLuaModel_Leave(outer);
         }
     }
+    if (Mods_ModelsFrame) Mods_ModelsFrame();
     run_works();
     no_frame = was;
     callback_end(CALLBACK_FRAME, started);

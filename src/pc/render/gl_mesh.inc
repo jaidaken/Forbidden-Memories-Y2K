@@ -194,8 +194,12 @@ static void mesh_sweep(void)
 
 /* One packet's triangles into the picture (target < 0) or a widescreen target,
  * under the state as the replay has it. `words` are the marker's data. */
+static int scene_test(const Run *run);
+static void scene_tested(const Run *run);
 static void mesh_draw(const uint32_t *words, size_t count, int target)
 {
+    Run as = {0};
+    int tested;
     static MeshGlVertex out[GL_MESH_MAX_VERTICES];
     unsigned vertex_total, flags, i, kept = 0;
     GLuint texture;
@@ -274,7 +278,11 @@ static void mesh_draw(const uint32_t *words, size_t count, int target)
     gl_VertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(MeshGlVertex), (const void *)offsetof(MeshGlVertex, position));
     gl_VertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(MeshGlVertex), (const void *)offsetof(MeshGlVertex, texcoord));
     gl_VertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(MeshGlVertex), (const void *)offsetof(MeshGlVertex, color));
+    as.depth = scene_now > 0 ? scene_now : 0; /* against a mod's scene, as its entry's polygons (gl_scene.inc) */
+    as.wide = target;
+    tested = scene_test(&as);
     glDrawArrays(GL_TRIANGLES, 0, (GLsizei)kept);
+    if (tested) scene_tested(&as);
     gl_DisableVertexAttribArray(0);
     gl_DisableVertexAttribArray(1);
     gl_DisableVertexAttribArray(2);

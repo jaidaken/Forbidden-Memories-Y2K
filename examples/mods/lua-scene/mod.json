@@ -1,0 +1,26 @@
+{
+    "id": "lua-scene",
+    "name": "Island field in Lua",
+    "version": "1.0",
+    "author": "DecompRecomp",
+    "description": "A script example with a mod's own 3D scene, scene.glb: an island in the sea in the place of the duel's field. It is drawn with OpenGL at Internal resolution 2x and up; else the game's field stays.",
+    "script": "main.lua",
+    "enabled": false,
+    "settings": [
+        {
+            "key": "over",
+            "label": "Keep the game's field under it",
+            "type": "bool",
+            "default": false
+        },
+        {
+            "key": "turn",
+            "label": "Turned by (of 4096)",
+            "type": "int",
+            "default": 0,
+            "min": 0,
+            "max": 4095,
+            "step": 64
+        }
+    ]
+}

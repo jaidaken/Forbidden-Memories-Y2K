@@ -2,8 +2,9 @@
 #define MEMORIES_PC_MODS_LUA_MODEL_H
 /* yfm.model (notes/modding.md, "3D models"): a script draws with the port's model service (pc/models/model_service.h).
  *
- * A script holds numbers of its own, 1 to 12 for its models and 33 to 56 for its pictures, never the service's: another
+ * A script holds numbers of its own, 1 to 12 for its models, 33 to 56 for its pictures, never the service's: another
  * mod's models change none of them, and after a save state the same number is the same model, whatever the service gave it.
+ * A .glb file's number comes of its name, so it is the same one for ever.
  *
  * The game's side of it is src/pc/models/lua_models.c; this one links in tests that have no game. */
 #include "lua_runtime.h"
@@ -44,6 +45,9 @@ typedef struct MemoriesLuaModels {
     int (*field)(void); /* the duel's field is what the game shows */
     int (*sine)(int angle); /* the game's, of 4096 */
     int (*cosine)(int angle);
+    int (*load_scene)(int owner, const void *bytes, uint32_t size, char *why, int why_size); /* a .glb file */
+    int (*draw_scene)(int owner, int handle, const ScenePose *pose);
+    int (*scene_shown)(char *why, int why_size);
 } MemoriesLuaModels;
 
 /* NULL until the cards are there, as MemoriesLuaView_Set; mods.c. */

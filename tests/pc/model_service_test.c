@@ -87,6 +87,7 @@ int Memories_StateChunk(MemoriesState *state, const char *tag, const MemoriesSta
 }
 void (*Mods_ModelsForget)(void);
 void (*Mods_ModelsReturned)(int mod);
+void (*Mods_ModelsFrame)(void);
 static int counted = 200, copies = 1, scribble; /* the model's polygons in bytes, how often they are drawn */
 int BattleModels_LastCount(void) { return counted; }
 static u8 gte_registers[256];
@@ -289,6 +290,29 @@ void GpuModel_Link(uint32_t tags, unsigned count, uint32_t end)
     *tag = (*tag & ~LINK_MASK) | ((u32)(uintptr_t)at & LINK_MASK);
     posed.linked++;
 }
+/* A mod's own scenes (src/pc/render/gpu_scene.c, which tests/pc/gpu_scene_test.c is about): what the service asks for. */
+void (*G32 gMain_apFrameServiceCallbacks[4])(void);
+void Duel_DrawFieldCards(void) {}
+volatile s32 gGraphics_dwSyncedFrameCount = 77;
+u32 gModel_dwFogDrawFlags, gSortedEntry_nCount, gSortedEntry_nSortedCount;
+static struct { int placed, finished, freed, owners; u32 light[3], tag, frame, cursor, room, field, scene, count, face; int appearing, view; } asked;
+int GpuScene_Place(int owner, int handle, uint32_t frame, const void *pose, uint32_t red, uint32_t green, uint32_t blue, int appearing, uint32_t tag)
+{
+    (void)owner;
+    asked.placed++;
+    asked.frame = frame, asked.light[0] = red, asked.light[1] = green, asked.light[2] = blue, asked.appearing = appearing, asked.tag = tag;
+    asked.view = ((const ScenePose *)pose)->view;
+    return handle == 81;
+}
+uint32_t GpuScene_Finish(uint32_t cursor, uint32_t room, uint32_t frame, uint32_t field, uint32_t scene, uint32_t count, uint32_t face)
+{
+    asked.finished++;
+    asked.frame = frame, asked.cursor = cursor, asked.room = room, asked.field = field, asked.scene = scene, asked.count = count, asked.face = face;
+    return 48;
+}
+int GpuScene_Free(int owner, int handle) { asked.freed++; return owner == 0 && handle == 81; }
+void GpuScene_FreeOwner(int owner) { asked.owners |= 1 << owner; }
+
 static int effect_packets; /* the polygons a control module draws */
 
 static int takes; /* a hook of the game's drawing that takes a piece of the packet area for itself */
@@ -1289,6 +1313,73 @@ static void by_the_gpu(void)
     gpu = 0;
 }
 
+/* A mod's own scene: when it may be drawn, what of the game goes with it, and the markers once, after everyone. */
+static void own_scenes(void)
+{
+    static GsOT field, face;
+    static u32 field_tags[64], face_tags[64];
+    ScenePose pose;
+    u32 cursor;
+    int i;
+    field.length = face.length = 6;
+    field.org = (GsOT_TAG *)field_tags, face.org = (GsOT_TAG *)face_tags;
+    new_frame();
+    gGraphics_apOrderingTables[3] = &field;
+    gGraphics_apOrderingTables[1] = &face;
+    memset(&asked, 0, sizeof(asked));
+    memset(&gModel_aSlots[2], 0, sizeof(gModel_aSlots[2]));
+    ModelService_ScenePose(&pose);
+    EXPECT(pose.scale == MODEL_ONE && pose.light == 1 && pose.sky == -1 && !pose.over);
+    EXPECT(!ModelService_DrawScene(A, 81, &pose) && !asked.placed); /* there is no field */
+    gMain_apFrameServiceCallbacks[3] = Duel_DrawFieldCards;
+    EXPECT(!ModelService_DrawScene(A, 81, &pose) && !asked.placed);
+    gModel_aSlots[2].is_active = 1;
+    gModel_aSlots[2].ambient_rgb_scale[0] = 0x800;
+    gModel_aSlots[2].ambient_rgb_scale[1] = -0x1000;
+    gModel_aSlots[2].ambient_rgb_scale[2] = -0x400;
+    EXPECT(!ModelService_DrawScene(A, 81, NULL) && !ModelService_DrawScene(A, 80, &pose));
+    cursor = gGraphics_pPacketWorkCursor;
+    Mods_ModelsFrame();
+    EXPECT(!asked.finished && gGraphics_pPacketWorkCursor == cursor); /* nothing was drawn */
+    EXPECT(ModelService_DrawScene(A, 81, &pose) && !pass.open && asked.frame == 77 && !asked.appearing);
+    EXPECT(asked.light[0] == 256 && asked.light[1] == 0 && asked.light[2] == 128 && asked.tag == (u32)(uintptr_t)&scene_tags[(1 << 14) - 1]);
+    pose.depth = 5;
+    pose.table = MODEL_TABLE_FACE;
+    EXPECT(ModelService_DrawScene(A, 81, &pose) && asked.tag == (u32)(uintptr_t)&face_tags[5]);
+    pose.depth = 5000;
+    EXPECT(ModelService_DrawScene(A, 81, &pose) && asked.tag == (u32)(uintptr_t)&face_tags[63]);
+    pose.behind = 1; /* a backdrop has one place */
+    EXPECT(ModelService_DrawScene(A, 81, &pose) && asked.tag == (u32)(uintptr_t)&scene_tags[(1 << 14) - 1]);
+    pose.behind = 0;
+    pose.table = 9;
+    EXPECT(!ModelService_DrawScene(A, 81, &pose));
+    ModelService_ScenePose(&pose);
+    gModel_dwFogDrawFlags = 2, gSortedEntry_nSortedCount = 100, gSortedEntry_nCount = 20;
+    EXPECT(ModelService_DrawScene(A, 81, &pose) && asked.appearing == 204);
+    gSortedEntry_nCount = 200;
+    EXPECT(ModelService_DrawScene(A, 81, &pose) && !asked.appearing);
+    gModel_dwFogDrawFlags = 1;
+    EXPECT(ModelService_DrawScene(A, 81, &pose) && asked.appearing == 255);
+    pose.view = MODEL_VIEW_SCREEN; /* in front of the 3D scene, and in its own light */
+    EXPECT(ModelService_DrawScene(A, 81, &pose) && !asked.appearing && asked.light[1] == 256 && asked.tag == (u32)(uintptr_t)scene_tags);
+    gModel_dwFogDrawFlags = 0;
+    gModel_aSlots[2].is_active = 0;
+    pose.view = MODEL_VIEW_FIELD;
+    pose.over = 1;
+    EXPECT(ModelService_DrawScene(A, 81, &pose) && asked.light[1] == 256); /* over what is there, any time */
+    for (i = 0; i < 2; i++) Mods_ModelsFrame();
+    EXPECT(asked.finished == 1 && asked.cursor == cursor && gGraphics_pPacketWorkCursor == cursor + 48 && asked.room == packet_room() + 48);
+    EXPECT(asked.field == (u32)(uintptr_t)&field_tags[63] && asked.face == (u32)(uintptr_t)&face_tags[63] && asked.scene == (u32)(uintptr_t)scene_tags && asked.count == 1 << 14);
+    /* A state leaves it, its owner's end does not. */
+    ModelService_Forget(A);
+    Mods_ModelsForget();
+    EXPECT(!asked.owners);
+    ModelService_FreeOwner(A);
+    EXPECT(asked.owners == 1 << A && ModelService_Free(A, 81));
+    gMain_apFrameServiceCallbacks[3] = NULL;
+    gGraphics_apOrderingTables[1] = gGraphics_apOrderingTables[3] = NULL;
+}
+
 int main(void)
 {
     int flags = MAP_FIXED_NOREPLACE | MAP_PRIVATE | MAP_ANONYMOUS, all = PROT_READ | PROT_WRITE;
@@ -1348,6 +1439,7 @@ int main(void)
     the_light();
     anothers_modules();
     by_the_gpu();
+    own_scenes();
     EXPECT(!unmatched);
     if (failures) {
         return 1;

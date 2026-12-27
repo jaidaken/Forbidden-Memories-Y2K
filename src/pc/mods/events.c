@@ -30,6 +30,7 @@ static State states[MODS_MAX];
 static unsigned dispatching;
 void (*Mods_ModelsForget)(void); /* mods.h */
 void (*Mods_ModelsReturned)(int mod);
+void (*Mods_ModelsFrame)(void);
 static int calls[MODS_MAX];
 void Mods_CallBegins(int mod) { calls[mod]++; }
 void Mods_CallEnds(int mod)

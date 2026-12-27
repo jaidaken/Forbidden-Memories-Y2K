@@ -20,7 +20,7 @@
 /* 2: yfm.on, yfm.after, yfm.state, yfm.cards, yfm.duel, yfm.game, yfm.left; 3: stop(), what on and after return, "effect",
  * yfm.menu_open, yfm.input.take, yfm.cards.notes and tag, yfm.limit, yfm.duelists.drops and deck, yfm.hud, yfm.sound.new,
  * yfm.draw.image and menu_height, yfm.share and shared, yfm.game.copy; 4: yfm.work, yfm.model */
-#define YFM_VERSION 4
+#define YFM_VERSION 5
 
 /* The host and the runtime, as upvalues of every function (lua_yfm.h). A script can end inside a call of its own, which then
  * still runs: it takes nothing more, as there is no one to give it back. */
