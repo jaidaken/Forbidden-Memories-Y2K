@@ -1185,8 +1185,8 @@ const GpuModelPose *GpuModel_Sample(const GpuModelPoint **at, const uint32_t **l
             p->normal[k] = (uint16_t)(i ? (i * 3 + k * 5) & 7 : 0);
             p->uv[k] = (uint16_t)(i ? (i * 37 + k * 91) & 255 : 5) | (uint16_t)((i ? (i * 71 + k * 53) & 255 : 5) << 8);
         }
-        p->clut = (uint16_t)(0xF3 << 6 | i);
-        p->page = (uint16_t)(i ? i | (i & 3) << 7 | 0x10 : 2 << 7); /* the first: 16-bit texels of page 0 */
+        p->clut = (uint16_t)(i ? 0xF3 << 6 | i : 0);
+        p->page = (uint16_t)(i ? i | (i & 3) << 7 | 0x10 : 0); /* the first: 4-bit texels of page 0, and the palette in its corner */
         p->window = i == 3 ? 0xe2000000u | 3u | 5u << 5 | 2u << 10 | 1u << 15 : 0;
         order[i] = (uint16_t)(i | 0xc000);
     }
