@@ -43,7 +43,8 @@ typedef struct ModelRow {
 typedef struct ModelProgram {
     GLuint name;
     int xbr;
-    GLint picture_size, scale, shift, corner, pass, tex_xbr, row, aside, pose, vram, banks, texel_back;
+    GLint picture_size, scale, shift, corner, pass, tex_xbr, row, aside, pose, vram, banks, texel_back, scene_depth;
+    int tested; /* scene_depth is set (gl_scene.inc) */
 } ModelProgram;
 static GlModelMesh gl_meshes[GPU_MODEL_MESHES];
 static ModelRow model_rows[MODEL_ROWS];
@@ -83,6 +84,7 @@ static const char *model_vertex_source = MODEL_VERSION
     "uniform float shift;\n"    /* triangle()'s, and flag 64 */
     "uniform int corner;\n"
     "uniform vec2 picture_size;\n"
+    "uniform vec4 scene_depth;\n" /* the depth's line in 1 / z and how much nearer, against a mod's scene; else 0 */
     "in ivec4 corner0;\n"
     "in ivec4 corner1;\n"
     "in ivec4 corner2;\n"
@@ -216,7 +218,8 @@ static const char *model_vertex_source = MODEL_VERSION
     "#else\n"
     "    window = ivec4(window_word.xy * 8, (window_word.zw & window_word.xy) * 8);\n"
     "#endif\n"
-    "    gl_Position = vec4(position.x / picture_size.x * 2.0 - 1.0, position.y / picture_size.y * 2.0 - 1.0, 0.0, 1.0);\n"
+    "    gl_Position = vec4(position.x / picture_size.x * 2.0 - 1.0, position.y / picture_size.y * 2.0 - 1.0,\n"
+    "                       scene_depth.y != 0.0 ? clamp(scene_depth.x + scene_depth.y / max(depth - scene_depth.z, 1.0), -1.0, 1.0) : 0.0, 1.0);\n"
     "#ifdef CHECK\n"
     "    ivec3 lit = ivec3(rgb + 0.5);\n"
     "    checked = uvec4(uint(at.x & 65535) | uint(at.y & 65535) << 16, uint(lit.x | lit.y << 8 | lit.z << 16),\n"
@@ -274,6 +277,7 @@ static int model_link(ModelProgram *p, const char *fragment, const char *vertex_
     p->vram = gl_GetUniformLocation(made, "vram");
     p->banks = gl_GetUniformLocation(made, "banks");
     p->texel_back = gl_GetUniformLocation(made, "texel_back");
+    p->scene_depth = gl_GetUniformLocation(made, "scene_depth");
     /* The samplers no model needs, each on the unit it has in the picture's program: left on 0, where VRAM is, one that a
      * driver keeps would be of another type than it, which no draw may have. */
     gl_UseProgram(made);
@@ -421,6 +425,7 @@ static int model_row(const GpuModelPose *p)
     return model_row_count++;
 }
 
+static int scene_on; /* gl_scene.inc */
 static void model_run(int row, int slot, int bank, size_t first, size_t count, int subtractive, int target)
 {
     Run *run;
@@ -445,6 +450,7 @@ static void model_run(int row, int slot, int bank, size_t first, size_t count, i
     run->model_bank = bank;
     run->model_first = first;
     run->model_count = count;
+    run->depth = scene_on;
 }
 
 static void gp0(const uint32_t *words, size_t count);
@@ -849,12 +855,15 @@ static void models_upload(void)
     models_look(1);
 }
 
+static int scene_test_model(const Run *run, GLint where, int *has); /* gl_scene.inc */
+
 /* A model's run, its target and scissor set, `program` in use before and after. */
 static void model_run_draw(const Run *run)
 {
     const int smooth = run->wide < 0 ? picture_ms_fbo != 0 : wide[run->wide].ms_fbo != 0;
+    int tested;
     models_look(0);
-    const ModelProgram *p = model_plain.name && !smooth && !run->subtractive && run->model_bank && !tex_xbr_now &&
+    ModelProgram *p = model_plain.name && !smooth && !run->subtractive && run->model_bank && !tex_xbr_now &&
                                     !gl_meshes[run->model - 1].deep &&
                                     !Settings_Get(SET_PGXP) ? &model_plain : &model_program;
     gl_UseProgram(p->name);
@@ -867,9 +876,14 @@ static void model_run_draw(const Run *run)
         gl_BlendEquation(GL_FUNC_REVERSE_SUBTRACT);
         glBlendFunc(GL_ONE, GL_ONE);
     }
+    tested = scene_test_model(run, p->scene_depth, &p->tested);
     glBindVertexArray_(gl_meshes[run->model - 1].array);
     glDrawElements(GL_TRIANGLES, (GLsizei)run->model_count, GL_UNSIGNED_SHORT, (const void *)(run->model_first * sizeof(uint16_t)));
     glBindVertexArray_(vertex_array);
+    if (tested) {
+        glDisable(GL_DEPTH_TEST);
+        glDepthMask(GL_TRUE);
+    }
     if (run->subtractive) {
         gl_BlendEquation(GL_FUNC_ADD);
         glBlendFunc(GL_ONE, GL_SRC_ALPHA);

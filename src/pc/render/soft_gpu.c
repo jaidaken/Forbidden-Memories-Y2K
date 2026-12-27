@@ -4,6 +4,7 @@
 #include "soft_gpu.h"
 #include "gl_mesh.h"
 #include "gpu_model.h"
+#include "gpu_scene.h"
 #include "texture_dump.h"
 #include <stddef.h>
 #include <stdio.h>
@@ -3064,6 +3065,9 @@ static size_t execute(const uint32_t *words, size_t count)
             used = count - at >= 1 + GlMesh_DataWords(word) ? 1 + GlMesh_DataWords(word) : 0;
         } else if (command == 0x00 && GpuModel_DataWords(word)) {
             used = model(words + at, count - at);
+        } else if (command == 0x00 && GpuScene_DataWords(word)) {
+            /* A mod's own scene (gpu_scene.h): the OpenGL picture's only. VRAM has what it has without one. */
+            used = count - at >= 1 + GPU_SCENE_MARK_WORDS ? 1 + GPU_SCENE_MARK_WORDS : 0;
         } else if (command >= 0x20 && command < 0x80) {
             size_t (*draw)(const uint32_t *, size_t) = command < 0x40 ? polygon : command < 0x60 ? lines : rectangle;
             WideTarget *wt = NULL;

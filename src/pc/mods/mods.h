@@ -103,6 +103,8 @@ extern unsigned short (*Mods_PadSource)(int port);
  * before any mod's reset; and mod `mod`'s callback has returned, or, with -1, the frame's first is about to be made. */
 extern void (*Mods_ModelsForget)(void);
 extern void (*Mods_ModelsReturned)(int mod);
+/* ...and all of the frame's callbacks have: what was drawn in them goes into the frame's tables together. */
+extern void (*Mods_ModelsFrame)(void);
 /* Around a callback of mod `mod`'s, and how many of its are under way: one may be inside another, and a pass is ended with
  * the one it was begun in. */
 void Mods_CallBegins(int mod);

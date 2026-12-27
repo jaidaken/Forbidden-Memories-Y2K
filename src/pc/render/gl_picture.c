@@ -31,6 +31,7 @@
 #include "bank_marks.h"
 #include "soft_gpu.h"
 #include "gpu_model.h"
+#include "gpu_scene.h"
 #include "texture_pack.h"
 #include "pc/cards/card_layout.h"
 #include "pc/cards/art.h"
@@ -269,6 +270,7 @@ static GLuint picture_ms_fbo, picture_ms_buffer;
  * whole: its texture is current only where a resolve has reached since. */
 static int picture_unresolved;
 static GLuint program, buffer, vertex_array;
+static GLint u_ground; /* gl_scene.inc */
 static GLint u_picture_size, u_window, u_op, u_pass, u_scale, u_copy_offset, u_vram, u_scratch, u_banks;
 static GLint u_tex_xbr;
 /* The texture banks (soft_gpu.h) a primitive can sample instead of VRAM:
@@ -324,6 +326,7 @@ static const char *vertex_source =
     "#version 130\n"
 #endif
     "uniform vec2 picture_size;\n"
+    "uniform vec4 ground;\n" /* the depth over the screen of what lies on the ground of a mod's scene (gl_scene.inc); else 0 */
     "in vec2 position;\n"
     "in vec2 texcoord;\n"
     "in vec4 color;\n"
@@ -340,7 +343,8 @@ static const char *vertex_source =
     "flat out ivec4 mode;\n"
     "flat out ivec4 bounds;\n"
     "void main() {\n"
-    "    gl_Position = vec4(position.x / picture_size.x * 2.0 - 1.0, position.y / picture_size.y * 2.0 - 1.0, 0.0, 1.0);\n"
+    "    gl_Position = vec4(position.x / picture_size.x * 2.0 - 1.0, position.y / picture_size.y * 2.0 - 1.0,\n"
+    "                       clamp(dot(ground.xyz, vec3(position, 1.0)), -1.0, 1.0), 1.0);\n"
     /* PGXP: a triangle with its depths (flag 32) interpolates uv / w and
      * 1 / w across the screen, and divides back, which is perspective. */
     "    uv = (int(color.a) & 32) != 0 ? texcoord * persp : texcoord;\n"
@@ -929,6 +933,7 @@ static int make_program(int xbr)
     program = made;
     program_xbr = xbr;
     u_picture_size = gl_GetUniformLocation(program, "picture_size");
+    u_ground = gl_GetUniformLocation(program, "ground");
     u_window = gl_GetUniformLocation(program, "window");
     u_op = gl_GetUniformLocation(program, "op");
     u_pass = gl_GetUniformLocation(program, "pass");
@@ -990,7 +995,7 @@ static unsigned fetch_flushes; /* such flushes in the last 120 replays, for MEMO
 static int tex_xbr_now;    /* tex_xbr as this replay set it */
 /* fetch_program's uniforms: those the flush sets, swapped with `program`'s
  * for a fetch flush (fetch_swap), and those set once a replay there. */
-#define FETCH_SWAPPED(X) X(window) X(pass) X(pack_entry) X(pack_size) X(bank_sprite) X(bank_source) X(bank_level)
+#define FETCH_SWAPPED(X) X(window) X(pass) X(pack_entry) X(pack_size) X(ground) X(bank_sprite) X(bank_source) X(bank_level)
 #define DECLARE(name) static GLint uf_##name;
 FETCH_SWAPPED(DECLARE)
 #undef DECLARE
@@ -1047,9 +1052,11 @@ static GLuint make_texture(GLenum internal, int w, int h, GLenum format, GLenum 
     return texture;
 }
 
+static int framebuffers_made; /* a name may be another framebuffer's by now (gl_scene.inc) */
 static GLuint make_framebuffer(GLuint texture)
 {
     GLuint fbo;
+    framebuffers_made++;
     gl_GenFramebuffers(1, &fbo);
     gl_BindFramebuffer(GL_FRAMEBUFFER, fbo);
     gl_FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
@@ -1068,6 +1075,7 @@ static void wide_free(void); /* widescreen's targets (below) */
 static GLuint make_multisampled(int w, int h, GLuint *buffer_out)
 {
     GLuint fbo, buffer;
+    framebuffers_made++;
     gl_GenRenderbuffers(1, &buffer);
     gl_BindRenderbuffer(GL_RENDERBUFFER, buffer);
     while (glGetError() != GL_NO_ERROR) continue;
@@ -1216,7 +1224,8 @@ static void free_picture_targets(void)
     picture_texture = picture_scratch = 0;
 }
 
-static void models_lapse(void); /* gl_models.inc */
+static void models_lapse(void);
+static void scene_lapse(void); /* gl_models.inc */
 
 /* The picture and its scratch copy at the scale, made or remade. A refusal
  * leaves no picture (scale 0) and is noted for the platform, which asks for
@@ -1269,6 +1278,7 @@ static int make_picture(int wanted)
         samples = 0; /* no room: drawn without, until the setting or the scale changes */
     scale = wanted;
     models_lapse();
+    scene_lapse();
     samples_scale = wanted; /* made at this scale: set_samples has nothing to redo */
     return 1;
 }
@@ -1377,6 +1387,8 @@ typedef struct Run {
     int model_row, model_bank;       /* its pose's row, and the bank it samples */
     size_t model_first, model_count; /* its part of model_order */
     int fetch; /* drawn with fetch_program (set by fetch_join, read only in a flush it joined) */
+    int scene; /* a mod's own scene (gl_scene.inc): its mark + 1; `model` is -1 then */
+    int depth; /* what it is tested by against that: 0 nothing, SCENE_GROUND, or an entry of its table + 1 */
 } Run;
 /* The widescreen target the primitive being read is drawn into, -1 the
  * picture (see "widescreen" below). */
@@ -1460,9 +1472,10 @@ static int bounds_now[4];
  * texels, then the semi-transparent ones) must not straddle a later
  * primitive that overlaps it. (With framebuffer fetch it has one pass, and
  * fetch_join joins the runs again.) */
+static int scene_now; /* Run.depth of what is read (gl_scene.inc) */
 static int run_matches(const Run *run, int subtractive)
 {
-    return !subtractive && run->clip[0] == state.clip_x1 && run->clip[1] == state.clip_y1 && run->clip[2] == state.clip_x2 &&
+    return !subtractive && run->depth == scene_now && run->clip[0] == state.clip_x1 && run->clip[1] == state.clip_y1 && run->clip[2] == state.clip_x2 &&
            run->clip[3] == state.clip_y2 && run->window[0] == state.window_mask_x &&
            run->window[1] == state.window_mask_y && run->window[2] == state.window_x &&
            run->window[3] == state.window_y && run->subtractive == subtractive && run->pack == state.pack &&
@@ -1504,6 +1517,7 @@ static GlVertex *push_vertices(size_t n, int subtractive)
         run->subtractive = subtractive;
         run->pack = state.pack;
         run->wide = wide_now;
+        run->depth = scene_now;
     }
     runs[run_count - 1].count += n;
     out = vertices + vertex_count;
@@ -2277,6 +2291,7 @@ static int wide_target(void)
 static const char *plain_fragment_source; /* below, with plain_programs */
 static int plain_wanted(void);
 #include "gl_models.inc"
+#include "gl_scene.inc"
 
 static void gp0(const uint32_t *words, size_t count)
 {
@@ -2306,6 +2321,9 @@ static void gp0(const uint32_t *words, size_t count)
         } else if (command == 0x00 && GpuModel_DataWords(word)) {
             used = count - at >= 1 + GpuModel_DataWords(word) ? 1 + GpuModel_DataWords(word) : 0;
             if (used == 1 + GPU_MODEL_MARK_WORDS && scale >= 2) model_draw(words + at + 1);
+        } else if (command == 0x00 && GpuScene_DataWords(word)) {
+            used = count - at >= 1 + GPU_SCENE_MARK_WORDS ? 1 + GPU_SCENE_MARK_WORDS : 0;
+            if (used && scale >= 2) scene_marker(words + at + 1);
         } else if (command >= 0x20 && command < 0x80) {
             size_t (*draw)(const uint32_t *, size_t) = command < 0x40 ? polygon : command < 0x60 ? lines : rectangle;
             int t;
@@ -2770,7 +2788,7 @@ static void group_runs(void)
             memcpy(grouped + used, vertices + run->first, run->count * sizeof(*grouped));
             if (last && last->wide == target && !last->model && !run->model && !last->subtractive && !run->subtractive &&
                 !memcmp(last->clip, run->clip, sizeof(run->clip)) &&
-                !memcmp(last->window, run->window, sizeof(run->window)) && last->pack == run->pack) {
+                !memcmp(last->window, run->window, sizeof(run->window)) && last->pack == run->pack && last->depth == run->depth) {
                 last->count += run->count;
             } else {
                 grouped_runs[count] = *run;
@@ -3259,8 +3277,9 @@ static int kinds_mark(void)
     memset(kind_of, DRAW_MAIN, n);
     for (r = 0; r < run_count; r++) {
         const Run *run = &runs[r];
-        const int leans = packs && lean_entry(run, &lean_runs[r]);
-        const int plains = fine && !run->subtractive && !(flush_fetching && run->fetch) && !run->window[0] && !run->window[1];
+        const int ground = run->depth < 0; /* its depth is the picture's program's (gl_scene.inc) */
+        const int leans = packs && !ground && lean_entry(run, &lean_runs[r]);
+        const int plains = fine && !ground && !run->subtractive && !(flush_fetching && run->fetch) && !run->window[0] && !run->window[1];
         if (!leans) lean_runs[r].head = 0;
         if (!leans && !plains) continue;
         for (t = run->first; t + 2 < run->first + run->count; t += 3) {
@@ -3365,7 +3384,7 @@ static int fast_wanted(void)
 /* Runs a and b, b right after a: one state, b's vertices following a's. */
 static int fetch_joinable(const Run *a, const Run *b)
 {
-    return !a->model && !b->model && a->wide == b->wide && a->pack == b->pack && a->first + a->count == b->first &&
+    return !a->model && !b->model && a->depth == b->depth && a->wide == b->wide && a->pack == b->pack && a->first + a->count == b->first &&
            !memcmp(a->clip, b->clip, sizeof(b->clip)) && !memcmp(a->window, b->window, sizeof(b->window));
 }
 
@@ -3466,6 +3485,7 @@ static void flush_runs(void)
         vertex_count = 0;
         run_count = 0;
         models_flushed();
+        scene_flushed();
         burn_count = 0;
         return;
     }
@@ -3502,7 +3522,9 @@ static void flush_runs(void)
     stats.triangles += (unsigned)vertex_count / 3;
     for (i = 0; i < run_count; i++) {
         const Run *run = &runs[i];
+        int tested;
         if (i == 0 || run->wide != runs[i - 1].wide) {
+            if (i) scene_unbound(runs[i - 1].wide);
             /* The picture, or a widescreen target: the whole picture's
              * coordinates, moved so the target's area lands on its texture. */
             if (run->wide < 0) {
@@ -3515,13 +3537,19 @@ static void flush_runs(void)
                 origin_y = wide[run->wide].y1;
                 glViewport(-origin_x * scale, -origin_y * scale, SOFT_GPU_WIDTH * scale, SOFT_GPU_HEIGHT * scale);
             }
+            scene_bound(i, origin_x, origin_y);
         }
         if (flush_fetching) fetch_use(run->fetch); /* before the run's uniforms: they are its program's */
         scissor_words(run->clip[0], run->clip[1], run->clip[2], run->clip[3], origin_x, origin_y);
+        if (run->scene) {
+            scene_run_draw(run);
+            continue;
+        }
         if (run->model) {
             model_run_draw(run);
             continue;
         }
+        tested = scene_test(run);
         gl_Uniform4i(u_window, run->window[0] * 8, run->window[1] * 8, (run->window[2] & run->window[0]) * 8,
                     (run->window[3] & run->window[1]) * 8);
         bound = run->pack && bind_pack_entry(run->pack);
@@ -3545,7 +3573,9 @@ static void flush_runs(void)
             gl_BlendEquation(GL_FUNC_ADD);
             glBlendFunc(GL_ONE, GL_SRC_ALPHA);
         }
+        if (tested) scene_tested(run);
     }
+    scene_unbound(runs[run_count - 1].wide);
     fetch_use(0); /* `program` and its uniforms back */
     flush_fetching = 0;
     unbind_attributes();
@@ -3554,6 +3584,7 @@ static void flush_runs(void)
     vertex_count = 0;
     run_count = 0;
     models_flushed();
+    scene_flushed();
     burn_count = 0;
 }
 
@@ -3914,6 +3945,8 @@ static void set_samples(int wanted)
     picture_resolve_all(); /* the picture carries on from its texture */
     free_multisampled(&picture_ms_fbo, &picture_ms_buffer);
     samples = samples_given = given;
+    scene_lapsed = 0; /* the player chose another: what had no room may have it now */
+    scene_lapse();
     if (!samples || scale < 2) return;
     picture_ms_fbo = make_multisampled_fitting(SOFT_GPU_WIDTH * scale, SOFT_GPU_HEIGHT * scale, &picture_ms_buffer);
     if (!picture_ms_fbo) {
@@ -4044,7 +4077,9 @@ int GlPicture_Replay(void)
             used = 2 + op[1];
             if (at + used > count) { at = count; break; }
             batch_words = op + 2;
+            scene_batch(1);
             gp0(op + 2, op[1]);
+            scene_batch(0);
             batch_words = NULL;
             batch_precise_count = 0;
             if (scale < 2) vertex_count = run_count = 0; /* the state words still count */
@@ -4091,6 +4126,7 @@ int GlPicture_Replay(void)
     /* Whether the next frames' models can be markers; those of this record are drawn. */
     GpuModel_SetPicture(scale >= 2 && Settings_Get(SET_GPU_MODELS) && GpuModel_Wanted() && models_ready());
     GpuModel_Replayed();
+    scene_replayed();
     if (!SoftGpu_Widescreen() && wide[0].fbo + wide[1].fbo + wide[2].fbo + wide[3].fbo) wide_free();
     {
         static unsigned replays, total_us;
@@ -4116,6 +4152,7 @@ int GlPicture_Replay(void)
                 stats.map_uploads * (SOFT_GPU_WIDTH * SOFT_GPU_HEIGHT * 6.0) / 120e6, stats.map_uploads,
                 stats.patches, stats.bank_compared / 120e6, stats.bank_uploaded / 120e6, stats.flushes / 120.0);
             models_log();
+            scene_log();
             memset(&stats, 0, sizeof(stats));
             replays = total_us = 0;
         }
@@ -4379,6 +4416,7 @@ static void delete_names(void)
     if (plain_programs[1]) gl_DeleteProgram(plain_programs[1]);
     mesh_delete();
     models_delete();
+    scene_delete();
     if (fetch_program) gl_DeleteProgram(fetch_program);
     if (buffer) gl_DeleteBuffers(1, &buffer);
     if (vertex_array && glDeleteVertexArrays_) glDeleteVertexArrays_(1, &vertex_array);
@@ -4416,6 +4454,7 @@ static void forget_names(void)
     program = buffer = vertex_array = 0;
     mesh_forget();
     models_forget();
+    scene_forget();
     lean_program = plain_programs[0] = plain_programs[1] = 0;
     fetch_program = 0; /* made again with `program` (make_program) */
     flush_fetching = fetch_in_use = 0;
