@@ -63,10 +63,11 @@ def pixels(path, rgb):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--windows", action="store_true")
+    parser.add_argument("--build", type=Path, help="The game's folder, for one other than the 32-bit build's")
     parser.add_argument("--skip-pixel-checks", action="store_true",
                         help="Check game state only when Wine cannot capture its window")
     options = parser.parse_args()
-    build = ROOT / ("tmp/pc/win32" if options.windows else "tmp/pc/game32")
+    build = options.build.resolve() if options.build else ROOT / ("tmp/pc/win32" if options.windows else "tmp/pc/game32")
     mods = OUT / "mods"
     fixture = mods / "fixture"
     fixture.mkdir(parents=True, exist_ok=True)
@@ -75,11 +76,12 @@ def main():
     (fixture / "fixture.c").write_text(FIXTURE)
     subprocess.run(["python3", str(ROOT / "tools/pc/build_mod.py"), str(fixture)], check=True)
     shutil.copytree(build / "mods/yamyi-mods", mods / "yamyi-mods", dirs_exist_ok=True)
+    shutil.copytree(ROOT / "examples/mods/lua-yamyi-mods", mods / "lua-yamyi-mods", dirs_exist_ok=True)
 
-    def run(name, sequence, frame, settings="", state=None):
+    def run(name, sequence, frame, settings="", state=None, shots=()):
         folder = OUT / (name + ("-windows" if options.windows else "-linux"))
         folder.mkdir(exist_ok=True)
-        (folder / "settings").write_text("mod.yamyi-mods=1\n" + settings)
+        (folder / "settings").write_text(("" if "mod.yamyi-mods=" in settings else "mod.yamyi-mods=1\n") + settings)
         env = {k: v for k, v in os.environ.items() if not k.startswith("MEMORIES_")}
         env.update(SDL_VIDEODRIVER="offscreen", MEMORIES_DETERMINISTIC="1",
             MEMORIES_NO_AUDIO="1", MEMORIES_NO_GAMEPAD="1", MEMORIES_SPEED="-1",
@@ -89,6 +91,8 @@ def main():
             MEMORIES_SCREENSHOT_DIR=str(folder), MEMORIES_DUMP_PATH=str(folder / "game.ppm"),
             MEMORIES_SAVE_STATE=f"{frame}:{folder / 'end.state'}")
         if "MEMORIES_DISC" in os.environ: env["MEMORIES_DISC"] = os.environ["MEMORIES_DISC"]
+        for old in folder.glob("*.bmp"): old.unlink()
+        if shots: env["MEMORIES_SDL_SCRIPT"] = ",".join(f"{at}:shot" for at in shots)
         if state: env["MEMORIES_LOAD_STATE"] = str(state)
         command = [str(build / "memories-pc")]
         if options.windows:
@@ -99,8 +103,8 @@ def main():
         with (folder / "run.log").open("w") as log:
             subprocess.run(command, cwd=ROOT, env=env, stdout=log,
                            stderr=subprocess.STDOUT, check=True, timeout=120)
-        shot = max(folder.glob("*.bmp"), key=lambda p: p.stat().st_mtime_ns)
-        return folder / "end.state", shot
+        pictures = sorted(folder.glob("*.bmp"), key=lambda p: p.stat().st_mtime_ns)
+        return folder / "end.state", pictures if shots else pictures[-1]
 
     circle = "1140:2000,1146:0000"
     prompt, _ = run("prompt", circle, 1220)
@@ -122,6 +126,15 @@ def main():
     loaded, shot = run("reload", "", 1700, state=saved)
     assert memory(loaded)[0x9B26C] & 0x5F == 0x44
     if not options.skip_pixel_checks: assert pixels(shot, 0x7FC9FF) > 0
+    # The panel is there in every picture while the cursor goes to the next card, in the C mod and in the script.
+    for mod in ("yamyi-mods", "lua-yamyi-mods"):
+        moving = range(1601, 1613)
+        _, taken = run(f"moved-{mod}", library + ",1600:0020,1606:0000", 1650,
+                       f"mod.yamyi-mods={int(mod == 'yamyi-mods')}\nmod.lua-yamyi-mods={int(mod == 'lua-yamyi-mods')}\n", shots=moving)
+        assert len(taken) > len(moving), f"{mod}: {len(taken)} pictures"
+        if not options.skip_pixel_checks:
+            bare = [picture.name for picture in taken if not pixels(picture, 0x7FC9FF)]
+            assert not bare, f"{mod}: no panel in {bare}"
     print("Yamyi Mods: prompt NO/YES/bypass, Library and save/load passed; " +
           ("pixel checks skipped" if options.skip_pixel_checks else "pixel checks passed"))
 
