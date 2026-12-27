@@ -5420,6 +5420,8 @@ void DuelScene_UpdateCardMove(void)
             card->stat_modifier = scratch->stat_modifier;
 #ifdef MEMORIES_PC
             card->defense_modifier = scratch->defense_modifier;
+            if ((flags & DUEL_CARD_FLAG_FACE_DOWN) && Cards_Type(card->card_id) < CARD_TYPE_MAGIC)
+                card->status.f.flags |= DUEL_CARD_FLAG_DEFENSE_POSITION | DUEL_CARD_FLAG_USED_THIS_TURN;
             MonsterEffects_Placed(gDuel_bCardMoveSlot, (gDuel_wSceneStateFlags & 0x4000) != 0);
 #endif
             DisplayObject_ReleaseIfPresent(object);
@@ -5781,6 +5783,10 @@ static inline void DuelHand_RestoreFlipCard(DisplayObject *obj)
     gDuel_bSceneSubStep |= 0x50;
 }
 
+#ifdef MEMORIES_PC
+#include "pc/cards/legacy_hand.inc"
+#endif
+
 void DuelScene_UpdateHandActions(void)
 {
     DuelSelectionRecord *side;
@@ -5809,6 +5815,9 @@ void DuelScene_UpdateHandActions(void)
         gDuel_pFlipLeftMarker = 0;
         gDuel_pActiveSelectionRecord = side;
         gDuel_wDisplayTransitionFlags = 0;
+#ifdef MEMORIES_PC
+        Legacy_Cancel();
+#endif
         side->hand_cursor_slot = 0;
         side->ordered_pick_count = 0;
         obj = DisplayObject_AcquireSlot(DisplayObject_FindFreeGeneralSlot(), 2);
@@ -5838,6 +5847,11 @@ void DuelScene_UpdateHandActions(void)
 
     hand = &gDuelHand_aSlots[(s8)side->hand_cursor_slot];
     switch (gDuel_bSceneSubStep & 0xF) {
+#ifdef MEMORIES_PC
+    case 7:
+        if (!gDuel_wDisplayTransitionFlags) gDuel_wSceneStateFlags = 5;
+        return;
+#endif
     case 2:
         if (!(gDuel_bSceneSubStep & DUEL_SCENE_SUBSTEP_STARTED)) {
             gDuel_bSceneSubStep |= DUEL_SCENE_SUBSTEP_STARTED;
@@ -5874,6 +5888,12 @@ void DuelScene_UpdateHandActions(void)
 #endif
                 if (result != 0) {
                     /* s8 view: retail stores li -1, not li 255. */
+#ifdef MEMORIES_PC
+                    if (!Legacy_AiHand()) {
+                        Legacy_Pass();
+                        return;
+                    }
+#endif
                     gDuel_bAiSelectionCursor = -1;
                     gDuel_wAiHandStackPending = 0;
                     if (gAi_Selection.bytes[1] != 0) {
@@ -6051,6 +6071,12 @@ void DuelScene_UpdateHandActions(void)
             if (Duel_CheckQuitInput() != 0) {
                 break;
             }
+#ifdef MEMORIES_PC
+            if (gInput_awPadPressed[0] & HAND_ACTIONS_CANCEL_MASK) {
+                Legacy_Pass();
+                return;
+            }
+#endif
             if (gInput_awPadPressed[0] & PAD_BUTTON_TRIANGLE) {
                 card_id = gDuel_abCardStagingBuffer.deck.field_cards[HAND_CARD_INDEX(side)].card_id;
                 gDuel_bCardViewerYOffset = 0x14;
@@ -6077,6 +6103,10 @@ void DuelScene_UpdateHandActions(void)
                 SD_SEPlayFull(SD_SE_CURSOR);
                 return;
             }
+#ifdef MEMORIES_PC
+            /* The original multi-pick bypasses Normal Summon costs. */
+            if (gInput_awPadPressed[0] & PAD_DIRECTION_UP) return;
+#endif
             if ((gInput_awPadPressed[0] & 0xFFFF) == PAD_DIRECTION_UP && gInput_awPadHeld[0] == PAD_DIRECTION_UP) {
                 if (hand->selection_order == 0) {
                     DuelHand_CreateSelectionOrderMarker(side);
@@ -6112,6 +6142,14 @@ void DuelScene_UpdateHandActions(void)
                     return;
                 }
                 if ((gInput_awPadPressed[0] & HAND_ACTIONS_CONFIRM_MASK) && side->ordered_pick_count != 1) {
+#ifdef MEMORIES_PC
+                    card_id = gDuel_aCardRecords[HAND_CARD_INDEX(side)].card_id;
+                    if (CARD_KIND(card_id) < CARD_TYPE_MAGIC &&
+                        !Legacy_CanPlay(Legacy_Level(card_id), Legacy_Row(2, 0))) {
+                        SD_SEPlayFull(SD_SE_CANCEL);
+                        return;
+                    }
+#endif
                     SD_SEPlayFull(SD_SE_DECIDE);
                     gDuel_bSceneSubStep = 4;
                     DuelHand_RefreshSelectionColors(side);
@@ -6309,6 +6347,9 @@ void DuelScene_UpdateHandActions(void)
                 return;
             }
             if (gInput_awPadPressed[0] & HAND_ACTIONS_CANCEL_MASK) {
+#ifdef MEMORIES_PC
+                Legacy_Cancel();
+#endif
                 gDuel_wDisplayTransitionFlags = 0xC;
                 gDuel_bSceneSubStep |= 0x50;
                 SD_SEPlayFull(SD_SE_CANCEL);
@@ -6318,6 +6359,12 @@ void DuelScene_UpdateHandActions(void)
                 break;
             }
         }
+#ifdef MEMORIES_PC
+        card_id = gDuel_aCardRecords[HAND_CARD_INDEX(side)].card_id;
+        if (CARD_KIND(card_id) < CARD_TYPE_MAGIC &&
+            !Legacy_Confirm(card_id, gDuel_pActiveSelectionRecord->col,
+                            gDuel_bSide0ControllerSelector[gDuel_bActiveSide] >= 0)) return;
+#endif
         SD_SEPlayFull(SD_SE_DECIDE);
         for (n = 6; n >= 0; n--) {
             gDisplayObject_apWorkSlots.slots[n] = 0;

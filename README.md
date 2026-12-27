@@ -4,7 +4,7 @@ Remember dropping Blue-Eyes White Dragon on an empty field on turn one? In **For
 
 This fan fork of [Forbidden Memories Recompiled](https://github.com/krystalgamer/Yu-Gi-Oh-Forbidden-Memories-Recompiled) aims to keep the original campaign, opponents, and card collecting while bringing duels closer to the **early-2000s Yu-Gi-Oh! TCG**. Think **2002–2004**, before Synchros. We haven’t picked a single tournament date or Forbidden & Limited List. A separate modern rules mode may come later.
 
-> **Development status** — These tables describe the goal. The first milestone is Normal Summoning and Setting for both players. The upstream downloads below still use the original rules.
+> **Development status** — These tables describe the goal. This branch includes an experimental [Normal Summon and Set prototype](notes/forbidden-memories-y2k.md) for both players. Live duel testing is pending. The upstream downloads below still use the original rules.
 
 ## From Forbidden Memories to Forbidden Memories Y2K
 
