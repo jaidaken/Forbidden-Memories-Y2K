@@ -24,24 +24,23 @@ static void text_file(const char *path, const char *text)
     assert(!fclose(file));
 }
 
-static long file_size(const char *path)
-{
-    struct stat info;
-    return stat(path, &info) ? -1 : (long)info.st_size;
-}
-
-static int saved_scale(void)
+/* A key's number in settings.txt, -1 without it. */
+static int saved(const char *key)
 {
     char line[256];
+    size_t length = strlen(key);
     int value = -1;
     FILE *file = fopen(settings, "r");
-    while (file && fgets(line, sizeof(line), file)) sscanf(line, "internal_scale=%d", &value);
+    while (file && fgets(line, sizeof(line), file))
+        if (!strncmp(line, key, length) && line[length] == '=') value = atoi(line + length + 1);
     if (file) fclose(file);
     return value;
 }
 
+static int saved_scale(void) { return saved("internal_scale"); }
+
 /* A start as main and the window have it; `picture`: whether 2x can be drawn. */
-static int start(int seen, int saved, int picture)
+static int start(int seen, int kept, int picture)
 {
     int fresh;
     Settings_FirstStart();
@@ -50,9 +49,9 @@ static int start(int seen, int saved, int picture)
     if (fresh && !picture) Settings_StartScale(1);
     Settings_SetNewInstall(0);
     if (fresh) assert(Settings_Save());
-    if (Settings_Get(SET_INTERNAL_SCALE) != seen || saved_scale() != saved)
-        fprintf(stderr, "seen %d, not %d; saved %d, not %d\n", Settings_Get(SET_INTERNAL_SCALE), seen, saved_scale(), saved);
-    assert(Settings_Get(SET_INTERNAL_SCALE) == seen && saved_scale() == saved && !Settings_NewInstall());
+    if (Settings_Get(SET_INTERNAL_SCALE) != seen || saved_scale() != kept)
+        fprintf(stderr, "seen %d, not %d; saved %d, not %d\n", Settings_Get(SET_INTERNAL_SCALE), seen, saved_scale(), kept);
+    assert(Settings_Get(SET_INTERNAL_SCALE) == seen && saved_scale() == kept && !Settings_NewInstall());
     return 0;
 }
 
@@ -160,11 +159,11 @@ int main(int argc, char **argv)
     snprintf(path, sizeof(path), "%s/old", root);
     assert(!mkdir(path, 0777) && !chdir(path) && !mkdir("saves", 0777));
     text_file("saves/settings.txt", "volume=40\n");
-    place("carried from ./saves");
+    place("carried over");
     next("an old build's settings in ./saves", 1, -1, 1);
-    assert(file_size(settings) == (long)strlen("volume=40\n"));
+    assert(saved("volume") == 40);
     text_file("saves/settings.txt", "internal_scale=4\n");
-    place("carried from ./saves with a scale");
+    place("carried over with a scale");
     next("an old build's settings in ./saves, with 4x", 4, 4, 1);
     assert(!remove("saves/settings.txt") && !chdir(root));
 #ifndef _WIN32
