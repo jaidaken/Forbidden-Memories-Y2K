@@ -1675,11 +1675,13 @@ detail. Like an override it is a layer and not a change:
 - a replay's value stays over it (HD text is the only one of the six a replay carries), and so does a variable's: a
   setting whose `MEMORIES_<KEY>` was set at the last `Settings_Load` is left alone by the switch until the next one,
   even once the player has changed it in the menu, where its row stays live;
+- a C mod that sets one of the six from what `Settings_Get` gives (a toggle) starts from the console's value, not
+  the player's;
 - it is the host's, not a replay's (`Settings_InReplay`), but HD text is in a replay: while recording, what the switch
   does to it is held and written as a `P` line like a click on HD text, and `Settings_SetNow` does not store it, since it
   is not the player's choice;
 - the menu dims what it holds with "set by Original console look" (`look_holds`, menu.c; `Settings_LookHolds`), and a
-  row whose whole submenu it holds (Resolution, Anti-aliasing, Precise geometry). "set by the replay" comes first.
+  row whose whole submenu it holds (Resolution, Anti-aliasing, Precise geometry), and Fast HD pack drawing with the resolution. "set by the replay" comes first.
 
 `tests/pc/settings_test.c` has the orders of switching, saving, loading, variable, replay and hold;
 `tools/pc/test_original_look.py` plays a duel and a 3D battle with it on, off, and switched in the middle;
@@ -3190,23 +3192,37 @@ against 29, with short dips in two attacks at 2x.
 It is not the setting's default, which stays 1 (`settings.c`): whoever has the
 game already keeps what they had, also without a saved value. `Settings_FirstStart`
 is the first thing `main` does, before the crash monitor's process or anything
-else writes a file. Only where there is no `settings.txt` and the user directory
-is missing or empty does it write one: `internal_scale=2` and `new_install=1`.
-Every start leaves something there (`reports/`), so a player who never changed a
-setting, and has no settings file for it, is told from a new one. A settings
-file without the key is 1x as well, and so is a game whose settings file is
-named (`MEMORIES_SETTINGS`, as the tests do) or a headless one: nothing is written
-for them.
+else writes a file. Only where the user directory has nothing that a start of the
+game leaves (`played_before`, `settings.c`: `settings.txt`, `reports/`, `cache/`,
+save slots and the like) does it write a `settings.txt`: `internal_scale=2` and
+`new_install=1`. Every release makes `reports/` there at every start, also one that ends at the
+disc's dialog (a checkout keeps its reports in `tmp/pc` and leaves `cache/`, once past the
+dialog), so a player who never changed a setting, and has no settings file for
+it, is told from a new one. A memory card in `saves/` or a mod put there by hand before
+the first start is no sign of one. A settings file without the key is 1x, and so is a
+game whose settings file is named (`MEMORIES_SETTINGS`, as the tests do) or a
+headless one: nothing is written for them. A folder that cannot be looked at is
+left alone.
 
-`new_install` stays until the first start that gets a window (the first may end
-at the disc's dialog). There `Menu_FirstPicture` takes it away and saves the
-settings whole. Without the picture pass (no OpenGL 3 or OpenGL ES 3, the x11
-backend) it saves 1x instead, since the software GPU drawing 2x costs far more;
-so it does when the pass stops in that run (a lost context that does not come
-back) or cannot make the 2x picture, and then without the notice other refusals
-give: the player chose nothing. From then on the value is the player's like any
-other, and a refusal is told as ever. A resolution picked in the menu during that
-run ends all this.
+With the first window (the first start may end at the disc's dialog, and the mark stays),
+`Menu_FirstPicture` saves 1x instead, and takes the mark away, where there is
+no picture pass (no OpenGL 3 or OpenGL ES 3, the x11 backend), since the software
+GPU drawing 2x costs far more, or where the CPU draws the OpenGL (llvmpipe, a
+virtual machine: `software_gl_renderer`, by the renderer's name). So it does when the pass stops in that run (a lost
+context that does not come back) or cannot make the 2x picture, and then without
+the notice other refusals give: the player chose nothing.
+
+A driver could also crash or hang at 2x, at every start and with no way to the menu.
+So the mark becomes `new_install=2` in the file before the pass first draws at 2x,
+and goes once 120 such pictures were shown, about two seconds. A start that finds
+2 goes to 1x. A run that ends for a reason of its own meanwhile (an exit, a
+restart, the app left for another on a phone) puts it back to 1, and the next one tries
+again. What cannot be told from a crash is the process ended from outside with
+the game in front in those two seconds (a task manager, the power): that costs 2x, which the player
+can still pick. A driver that crashes only later is not caught.
+
+A resolution picked in the menu, the same one too, is the player's: all this ends,
+and a refusal is told as ever.
 
 A replay carries no resolution, so old ones play as recorded. Deleting the user
 directory, or a portable copy with no `user/` yet, is a new install;

@@ -1,4 +1,4 @@
-/* What resolution an install starts at (settings.h, Settings_FirstStart): 2x where nothing of the player's is there
+/* What resolution an install starts at (settings.h, Settings_FirstStart): 2x where no start of the game left anything
  * yet, else what it had. The user directory is asked once a process, so each case is a start of this program of its
  * own, `<test> start <resolution seen> <resolution saved>`. */
 #define _POSIX_C_SOURCE 200809L
@@ -24,6 +24,12 @@ static void text_file(const char *path, const char *text)
     assert(!fclose(file));
 }
 
+static long file_size(const char *path)
+{
+    struct stat info;
+    return stat(path, &info) ? -1 : (long)info.st_size;
+}
+
 static int saved_scale(void)
 {
     char line[256];
@@ -42,6 +48,7 @@ static int start(int seen, int saved, int picture)
     Settings_Load();
     fresh = Settings_NewInstall();
     if (fresh && !picture) Settings_StartScale(1);
+    Settings_SetNewInstall(0);
     if (fresh) assert(Settings_Save());
     if (Settings_Get(SET_INTERNAL_SCALE) != seen || saved_scale() != saved)
         fprintf(stderr, "seen %d, not %d; saved %d, not %d\n", Settings_Get(SET_INTERNAL_SCALE), seen, saved_scale(), saved);
@@ -75,6 +82,12 @@ int main(int argc, char **argv)
         return start(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]));
     }
     self = argv[0];
+    if (*self != '/' && *self != '\\' && self[1] != ':') { /* the cases change the folder */
+        static char full[SCRATCH_MAX * 2], here[SCRATCH_MAX];
+        assert(getcwd(here, sizeof(here)));
+        snprintf(full, sizeof(full), "%s/%s", here, self);
+        self = full;
+    }
     unsetenv("MEMORIES_SETTINGS");
     unsetenv("MEMORIES_HEADLESS");
     unsetenv("MEMORIES_INTERNAL_SCALE");
@@ -102,6 +115,25 @@ int main(int argc, char **argv)
     text_file(settings, "internal_scale=2\nnew_install=1\n");
     next("...that cannot have 2x", 1, 1, 0);
 
+    place("a card and a mod first");
+    snprintf(path, sizeof(path), "%s/saves", user);
+    assert(!mkdir(user, 0777) && !mkdir(path, 0777));
+    snprintf(path, sizeof(path), "%s/saves/my.mcr", user);
+    text_file(path, "card");
+    snprintf(path, sizeof(path), "%s/mods", user);
+    assert(!mkdir(path, 0777));
+    next("a new install, a memory card and a mods folder put there first", 2, 2, 1);
+    place("a save slot");
+    snprintf(path, sizeof(path), "%s/saves", user);
+    assert(!mkdir(user, 0777) && !mkdir(path, 0777));
+    snprintf(path, sizeof(path), "%s/saves/slot10.sav", user);
+    text_file(path, "save");
+    next("a player's save slot", 1, -1, 1);
+    place("a checkout's");
+    snprintf(path, sizeof(path), "%s/cache", user);
+    assert(!mkdir(user, 0777) && !mkdir(path, 0777));
+    next("a player who ran it from a checkout", 1, -1, 1);
+
     place("played, never saved a setting");
     snprintf(path, sizeof(path), "%s/reports", user);
     assert(!mkdir(user, 0777) && !mkdir(path, 0777));
@@ -123,6 +155,30 @@ int main(int argc, char **argv)
     assert(!mkdir(user, 0777));
     text_file(settings, "internal_scale=4\n");
     next("a player who has 4x", 4, 4, 1);
+
+    /* What builds before the user directory left in ./saves: carried over, and the player's. */
+    snprintf(path, sizeof(path), "%s/old", root);
+    assert(!mkdir(path, 0777) && !chdir(path) && !mkdir("saves", 0777));
+    text_file("saves/settings.txt", "volume=40\n");
+    place("carried from ./saves");
+    next("an old build's settings in ./saves", 1, -1, 1);
+    assert(file_size(settings) == (long)strlen("volume=40\n"));
+    text_file("saves/settings.txt", "internal_scale=4\n");
+    place("carried from ./saves with a scale");
+    next("an old build's settings in ./saves, with 4x", 4, 4, 1);
+    assert(!remove("saves/settings.txt") && !chdir(root));
+#ifndef _WIN32
+    if (geteuid()) { /* root reads it all the same */
+        place("cannot be looked at");
+        assert(!mkdir(user, 0777));
+        text_file(settings, "internal_scale=4\n");
+        assert(!chmod(user, 0300)); /* its files opened by name, and not listed */
+        next("a user directory that cannot be listed", 4, 4, 1);
+        assert(!chmod(user, 0));
+        next("a user directory that cannot be looked at", 1, -1, 1);
+        assert(!chmod(user, 0777) && saved_scale() == 4);
+    }
+#endif
 
     place("a variable");
     assert(!setenv("MEMORIES_INTERNAL_SCALE", "4", 1));

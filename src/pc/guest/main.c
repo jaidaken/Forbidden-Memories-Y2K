@@ -103,6 +103,7 @@ int Platform_RestartGame(void)
     const unsigned port = take_control_port();
     Recorder_BeforeRestart(); /* TerminateProcess skips atexit: the recording's E line and its file */
     ModsWindow_StopJobs(); /* TerminateProcess skips atexit: no cut-off export is left behind */
+    Menu_PauseTrial();
     restart_control(port);
     restart_environment();
     return Win32_Restart(port);
@@ -133,6 +134,7 @@ int Platform_RestartGame(void)
  #endif
     Recorder_BeforeRestart(); /* execv skips atexit: the recording's E line and its file */
     ModsWindow_StopJobs(); /* execv skips atexit: no cut-off export is left behind */
+    Menu_PauseTrial();
     struct itimerval stopped = {0}, previous;
     struct sigaction ignored = {0}, old_action;
     ignored.sa_handler = SIG_IGN;

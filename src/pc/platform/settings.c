@@ -1,7 +1,6 @@
 #include "settings.h"
 #include "paths.h"
 #include <ctype.h>
-#include <dirent.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
@@ -431,16 +430,21 @@ void Settings_Load(void)
     }
 }
 
-/* Whether the folder is missing or has nothing in it. */
-static int empty_folder(const char *path)
+/* Whether a start of the game left something in the user directory. Every release makes reports/ (crash.c), and
+ * cache/ once past the disc's dialog. What cannot be looked at counts as there: nothing is written over it. */
+static int played_before(void)
 {
-    DIR *folder = opendir(path);
-    struct dirent *item;
-    int empty = 1;
-    if (!folder) return errno == ENOENT;
-    while (empty && (item = readdir(folder)) != NULL) empty = !strcmp(item->d_name, ".") || !strcmp(item->d_name, "..");
-    closedir(folder);
-    return empty;
+    static const char *const left[] = {"settings.txt", "reports", "cache", "controls.txt", "disc-path.txt", "memcard1.mcd",
+        "memcard2.mcd", "states", "screenshots", "mod-data", "replays"};
+    char path[1024], name[32];
+    struct stat info;
+    unsigned i;
+    for (i = 0; i < sizeof(left) / sizeof(left[0]) + 10; i++) {
+        if (i < 10) snprintf(name, sizeof(name), "saves/slot%02u.sav", i + 1);
+        if (Paths_User(path, sizeof(path), i < 10 ? name : left[i - 10])) return 1;
+        if (!stat(path, &info) || errno != ENOENT) return 1;
+    }
+    return 0;
 }
 
 void Settings_FirstStart(void)
@@ -450,7 +454,7 @@ void Settings_FirstStart(void)
     if (getenv("MEMORIES_HEADLESS") || (named_path && *named_path)) return;
     path = settings_path();
     Paths_MigrateLegacySaves();   /* an older build's settings count as this one's */
-    if (!empty_folder(Paths_UserDir()) || Paths_MakeDirs(Paths_UserDir())) return;
+    if (played_before() || Paths_MakeDirs(Paths_UserDir())) return;
     if (!(file = fopen(path, "w"))) return;   /* the first save says why */
     fprintf(file, "%s=2\n%s=1\n", info[SET_INTERNAL_SCALE].key, NEW_INSTALL);
     if (fclose(file)) remove(path);
@@ -458,9 +462,13 @@ void Settings_FirstStart(void)
 
 int Settings_NewInstall(void)
 {
-    if (!Settings_GetNamed(NEW_INSTALL, 0)) return 0;
-    Settings_RemoveNamed(NEW_INSTALL);
-    return 1;
+    return Settings_GetNamed(NEW_INSTALL, 0);
+}
+
+void Settings_SetNewInstall(int mark)
+{
+    if (mark) Settings_SetNamed(NEW_INSTALL, mark);
+    else Settings_RemoveNamed(NEW_INSTALL);
 }
 
 void Settings_StartScale(int scale)
