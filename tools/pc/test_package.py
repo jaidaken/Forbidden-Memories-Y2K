@@ -306,6 +306,8 @@ def check(path, guest_ir_wanted=True):
     # (the LLVM it carries makes it megabytes), executable on Linux.
     guest_ir = "sdk/tools/memories-guest-ir" + (".exe" if windows else "")
     assert "sdk/tools/build_mod.py" in contents, "the SDK lacks tools/build_mod.py"
+    for name in ("mod_to_lua.py", "mod_to_lua_c.py", "mod_to_lua_flow.py", "mod_to_lua_check.py", "mod_compare.py", "script_functions.inc"):
+        assert f"sdk/tools/{name}" in contents, f"the SDK lacks tools/{name}: a C mod cannot be turned into a script with it"
     if not guest_ir_wanted:
         assert guest_ir not in contents, f"{guest_ir} is in an SDK packed with --no-guest-ir"
     else:

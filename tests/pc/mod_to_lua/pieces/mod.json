@@ -1,0 +1,10 @@
+{
+    "id": "pieces",
+    "name": "Pieces of C",
+    "version": "1.0",
+    "library": "pieces",
+    "settings": [
+        {"key": "same", "label": "Same default as the C", "type": "int", "default": 12},
+        {"key": "other", "label": "Another default than the C", "type": "int", "default": 7}
+    ]
+}
