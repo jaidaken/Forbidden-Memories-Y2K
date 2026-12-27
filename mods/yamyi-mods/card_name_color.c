@@ -51,7 +51,7 @@
 #include "game/duel_effect_text.h"
 #include "game/main_mode_runners.h"
 #include "game/library_graphics.h"
-#include "pc/mods/modapi.h"
+#include "yamyi_mods.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -60,7 +60,6 @@
 
 #define CARD_COUNT 722
 #define COLOR_COUNT 8
-#define TRACKED_BOXES 16
 
 /* the ramps */
 #define RAMP_VX 640
@@ -151,13 +150,7 @@ static long duelist_mult[DUELIST_MAX + 1];
 static int duelist_count;   /* counted off the disc, not assumed */
 static long rank_mult[RANK_COUNT] = { MULT_ONE, MULT_ONE, MULT_ONE };
 
-typedef struct {
-    u32 guest_offset; /* Save-safe offset in the fixed two-MiB guest RAM. */
-    u8 saved_color;
-    u8 override_color;
-    u8 active;
-} SavedNameColor;
-static SavedNameColor saved_colors[TRACKED_BOXES];
+static YamyiColors *kept; /* what a save state keeps (yamyi_mods.h) */
 
 /*
  * The core card_text_colors system now runs inside Text_ExpandSelectedCardInfo().
@@ -794,6 +787,7 @@ static void upload_ramps(void)
         rect.h = 1;
         LoadImage(&rect, (u32 *)ramp);
         DrawSync(0);
+        kept->painted |= 1u << slot;
         host->log(host, "card-name-color: slot %d = %u,%u,%u", slot,
                   custom_rgb[slot][0], custom_rgb[slot][1], custom_rgb[slot][2]);
     }
@@ -804,8 +798,8 @@ static SavedNameColor *find_saved_color(DuelEffectChannel *object)
 {
     int i;
     for (i = 0; i < TRACKED_BOXES; i++)
-        if (saved_colors[i].active && saved_colors[i].guest_offset == (u32)(uintptr_t)object - 0x80000000u)
-            return &saved_colors[i];
+        if (kept->names[i].active && kept->names[i].guest_offset == (u32)(uintptr_t)object - 0x80000000u)
+            return &kept->names[i];
     return NULL;
 }
 
@@ -817,11 +811,11 @@ static void remember_name_color(DuelEffectChannel *object)
     if (find_saved_color(object) != NULL)
         return;
     for (i = 0; i < TRACKED_BOXES; i++) {
-        if (!saved_colors[i].active) {
-            saved_colors[i].guest_offset = (u32)(uintptr_t)object - 0x80000000u;
-            saved_colors[i].override_color = card_color[gDuel_wSelectedCardID];
-            saved_colors[i].saved_color = object->color_index;
-            saved_colors[i].active = 1;
+        if (!kept->names[i].active) {
+            kept->names[i].guest_offset = (u32)(uintptr_t)object - 0x80000000u;
+            kept->names[i].override_color = card_color[gDuel_wSelectedCardID];
+            kept->names[i].saved_color = object->color_index;
+            kept->names[i].active = 1;
             return;
         }
     }
@@ -929,18 +923,28 @@ static void ensure_config(void)
 }
 
 static void drop_panel_reset(void);
-static void restore_boxes(void);
+static void restore_ramp(int slot);
 static void colors_removed(void);
 
-/* A save state restores VRAM too, so the ramps have to go back. */
+/* A save state brought its video memory, with the ramps it was drawn with
+ * (kept->painted) and the names on the screen in them, so they stay. They are
+ * put there again as the file has them now: another one than the state's may
+ * colour other slots, and those are the game's again. */
 static void on_state_loaded(void)
 {
-    ensure_config();
-    /* A startup load can contain our palette before this process ever drew
-     * a name. Restore the disc baseline even when colours are switched off. */
-    if (config_done) read_original_ramps();
-    colors_removed();
     drop_panel_reset();
+    if (!legacy_colors_enabled()) {
+        colors_removed();
+        return;
+    }
+    ensure_config();
+    ramps_done = kept->painted != 0;
+    if (kept->painted && config_done) {
+        int slot;
+        for (slot = 0; slot < COLOR_COUNT; slot++)
+            if (!custom_set[slot]) restore_ramp(slot);
+        upload_ramps();
+    }
 }
 
 /* The score a colour tier is chosen on, for one duelist and one pool. The same
@@ -1418,28 +1422,28 @@ static void restore_boxes(void)
 {
     int i;
     for (i = 0; i < TRACKED_BOXES; i++) {
-        SavedNameColor *slot = &saved_colors[i];
+        SavedNameColor *slot = &kept->names[i];
         if (slot->active && slot->guest_offset <= 0x200000u - sizeof(DuelEffectChannel))
             restore_name_color((DuelEffectChannel *)(uintptr_t)(0x80000000u + slot->guest_offset));
     }
-    memset(saved_colors, 0, sizeof saved_colors);
+    memset(kept->names, 0, sizeof kept->names);
+}
+
+/* A ramp of ours is the disc's again. */
+static void restore_ramp(int slot)
+{
+    RECT rect = {RAMP_VX, (s16)(RAMP_VY + slot), RAMP_ENTRIES, 1};
+    if (!(kept->painted >> slot & 1) || (!have_original_ramps && !read_original_ramps())) return;
+    LoadImage(&rect, original_ramps + slot * RAMP_ENTRIES / 2);
+    DrawSync(0);
+    kept->painted &= ~(1u << slot);
 }
 static void colors_removed(void)
 {
-    RECT rect = {RAMP_VX, RAMP_VY, RAMP_ENTRIES, COLOR_COUNT};
+    int slot;
     restore_boxes();
-    if (have_original_ramps) {
-        int slot;
-        rect.h = 1;
-        for (slot = 0; slot < COLOR_COUNT; slot++) {
-            if (!custom_set[slot]) continue;
-            rect.y = (s16)(RAMP_VY + slot);
-            LoadImage(&rect, original_ramps + slot * RAMP_ENTRIES / 2);
-        }
-        DrawSync(0);
-    }
+    for (slot = 0; slot < COLOR_COUNT; slot++) restore_ramp(slot);
     ramps_done = 0;
-    have_original_ramps = 0;
 }
 static void colors_frame(void)
 {
@@ -1450,7 +1454,7 @@ static void colors_applied(int on)
     if (!on) { colors_removed(); drop_panel_reset(); }
 }
 
-int YamyiColors_Init(const MemoriesModHost *from, MemoriesMod *mod)
+int YamyiColors_Init(const MemoriesModHost *from, MemoriesMod *mod, YamyiColors *colors)
 {
     int token;
 
@@ -1458,8 +1462,7 @@ int YamyiColors_Init(const MemoriesModHost *from, MemoriesMod *mod)
         return 0;
 
     host = from;
-    memset(saved_colors, 0, sizeof saved_colors);
-    if (!host->register_state(host, saved_colors, sizeof saved_colors, 1)) return 0;
+    kept = colors;
 
     token = host->hook(host, (void *)Text_ExpandSelectedCardInfo,
                        (void *)process_text_command, &original_func_80037DA4);

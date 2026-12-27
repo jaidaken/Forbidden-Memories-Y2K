@@ -1808,6 +1808,19 @@ if(BUILD_TESTING)
         target_link_options(memories_model_monsters_test PRIVATE -m32 -no-pie -Wl,--unresolved-symbols=ignore-in-object-files)
         add_test(NAME pc_model_monsters COMMAND memories_model_monsters_test)
     endif()
+    # What a save state gives back of Yamyi Mods: all of the mod, over stand-ins of the game, with its text box where the
+    # console has RAM.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(memories_yamyi_load_test tests/pc/yamyi_load_test.c mods/yamyi-mods/yamyi_mods.c
+            mods/yamyi-mods/card_name_color.c mods/yamyi-mods/menu_back_confirm.c)
+        target_include_directories(memories_yamyi_load_test PRIVATE src)
+        target_compile_definitions(memories_yamyi_load_test PRIVATE MEMORIES_PC _LANGUAGE_C LANGUAGE_C)
+        set_target_properties(memories_yamyi_load_test PROPERTIES C_EXTENSIONS ON)
+        target_compile_options(memories_yamyi_load_test PRIVATE -m32 -g)
+        target_link_options(memories_yamyi_load_test PRIVATE -m32)
+        add_test(NAME pc_yamyi_load COMMAND memories_yamyi_load_test)
+        set_tests_properties(pc_yamyi_load PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
     # The cards' art records, made when asked (src/pc/cards/card_art_cache.c).
     if(NOT WIN32)
         add_executable(memories_card_art_cache_test tests/pc/card_art_cache_test.c src/pc/cards/card_art_cache.c)

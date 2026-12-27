@@ -1018,7 +1018,8 @@ summons in the buffer and reads the models again inside `LOAD/AFTER`, while the 
 fight on the field or the attack cards, which the load drops and which begins again, on the field from the duel's own camera (that
 is kept); and the size the monsters have on the attack cards, measured again there (`pc_mod_jumps` covers stretches without
 these, and the camera). As a script (`examples/mods/lua-3d-monsters`) only the
-fight is dropped (`pc_mod_jumps_script`). Hand Camera holds nothing of its own. The check tells,
+fight is dropped (`pc_mod_jumps_script`). Yamyi Mods keeps the names it has coloured, the colours it put in video memory for
+them, and "RETURN TO TITLE?" with its answer so far (`pc_yamyi_load`). Hand Camera holds nothing of its own. The check tells,
 and the notice says a jump did it (below, "Verification"). A
 forward jump into ground not yet played never loads, so it is exact with any mod. Both backends do this: the translated arm64
 one (Android, macOS) did not reset the mods nor send them `LOAD/AFTER` (or `SAVE/BEFORE` as it saved) before issue #567's fix.

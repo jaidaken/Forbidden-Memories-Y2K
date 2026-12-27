@@ -76,7 +76,7 @@
 
 #include <stdlib.h>
 
-#include "pc/mods/modapi.h"
+#include "yamyi_mods.h"
 
 #include "game/input.h"
 #include "game/main_mode_runners.h"
@@ -252,6 +252,9 @@ static int glyph_cell(unsigned char c)
 enum { SEL_YES = 0, SEL_NO = 1 };
 
 static const MemoriesModHost *host;
+/* All that a save state keeps of the question (yamyi_mods.h): one made with it
+ * open comes back with it. The box's art is in the state's video memory. */
+static YamyiPrompt *ask;
 static void *orig_update;
 static void *orig_pads;
 /* While the prompt is up, the new presses (and repeats) of the frame are the
@@ -260,15 +263,12 @@ static void *orig_pads;
  * mod's "menu" the port's title menu (src/pc/platform/title_menu.c) reads
  * the pad before that update, so the Cross that answered NO also chose the
  * highlighted entry. The held word stays: the next frame's presses come from
- * the game's own record of what was held (gInput_dwPreviousHeld). */
-static u16 s_pad_pressed, s_pad_repeat;
-static int s_pad_taken;
+ * the game's own record of what was held (gInput_dwPreviousHeld). They are
+ * kept in ask->pad_pressed and pad_repeat while ask->pad_taken. */
 static void *orig_transition;
 
-static int s_open;
 static int s_art;        /* 0 not tried, 1 loaded, -1 failed: flat quads */
 static u32 *s_sheet;     /* the sheet and both palettes, kept in RAM */
-static int s_sel;
 int DeckMenu_Active(void);
 static unsigned s_sig;
 /* The press that opened the prompt, still to be let go of. The frame that
@@ -276,23 +276,23 @@ static unsigned s_sig;
  * counter Input_UpdatePads tests (gGraphics_dwSyncVBlankCounter) is then past 0, which both
  * delivers Circle and stashes it in gInput_dwDeferredPressed, and the next
  * frame replays it. Without this latch that replay is read as the answer and
- * shuts the prompt the frame after it opened. */
-static int s_wait_release;
-/* Set by update_frontend, cleared by the frame callback: the mode-select
- * screen's own update ran this frame, so that screen is still the one up.
+ * shuts the prompt the frame after it opened: ask->wait_release.
+ *
+ * ask->saw_update is set by update_frontend and cleared by the frame
+ * callback: the mode-select screen's own update ran this frame, so that
+ * screen is still the one up.
  * The mode byte (gMain_bActiveModeState) is not read for this: the first wheel after
  * boot runs from Main_RunFrontendLoop before Main_Loop sets mode 8, so the
  * byte is still 0 there. The mod's own hook running is the fact we need,
- * and it cannot disagree with itself. */
-static int s_saw_update;
-/* Frames left in which a leave still counts as one of the port's own
- * overlays closing. The Circle that shuts the save menu shuts it before
+ * and it cannot disagree with itself.
+ *
+ * ask->ui_recent: frames left in which a leave still counts as one of the
+ * port's own overlays closing. The Circle that shuts the save menu shuts it before
  * the wheel's update reads the same press, so by the time the leave
  * starts the overlay is already gone and port_ui_open() says nothing was
  * up. Held two frames past the close (the count runs down before the leave
  * reads it, and a late frame can replay the press once more), it still
  * does. */
-static int s_ui_recent;
 
 /* ---- drawing ------------------------------------------------------------ */
 
@@ -545,7 +545,7 @@ static void draw_prompt(void)
      * Flat quads for now -- the sheet those are cut from is not resident on
      * this screen, and there is a free 64x256 page at VRAM (832,0) it would
      * fit exactly once this much is confirmed on screen. */
-    if (s_art > 0) {
+    if (ask->framed) {
         skin_box(BOX_X, BOX_Y, BOX_W, BOX_H, pri_border);
     } else {
         quad(BOX_X - 3, BOX_Y - 3, BOX_W + 6, BOX_H + 6, 0xB9, 0xB0, 0xA0, pri_border);
@@ -558,12 +558,12 @@ static void draw_prompt(void)
     for (i = 0; i < 2; i++) {
         const int cx = BOX_X + BOX_W / 4 + i * (BOX_W / 2);
         const int w = text_width(CHOICE[i]);
-        if (s_sel == i) {
+        if (ask->choice == i) {
             quad(cx - w / 2 - 6, BOX_Y + ROW_CHOICE - 2, w + 12, PLATE_H,
                  0x44, 0x54, 0x8A, pri_plate);
         }
         centred(cx, BOX_Y + ROW_CHOICE, CHOICE[i],
-                s_sel == i ? chosen_tint : dimmed_tint, pri_text);
+                ask->choice == i ? chosen_tint : dimmed_tint, pri_text);
     }
 
     /* The button row upstream's wording, now that the sprites themselves are
@@ -589,11 +589,11 @@ static void draw_prompt(void)
 
 static void prompt_close_because(const char *why)
 {
-    if (!s_open) {
+    if (!ask->open) {
         return;
     }
-    s_open = 0;
-    s_wait_release = 0;
+    ask->open = 0;
+    ask->wait_release = 0;
     s_sig++;
     if (host->log_enabled(host)) {
         host->log(host, "menu-back-confirm: closed (%s)", why);
@@ -604,13 +604,14 @@ static void prompt_open(void)
 {
     load_art();
     upload_art();
-    s_open = 1;
-    s_wait_release = 1;
+    ask->open = 1;
+    ask->framed = s_art > 0;
+    ask->wait_release = 1;
     /* A press Input_UpdatePads is still holding back would be replayed after
      * the latch has seen the button let go, and read as the answer. */
     gInput_dwDeferredPressed &= ~(u32)PAD_BUTTON_CANCEL;
     gInput_dwDeferredRepeat &= ~(u32)PAD_BUTTON_CANCEL;
-    s_sel = host->setting(host, "default_answer", SEL_NO) == SEL_YES ? SEL_YES : SEL_NO;
+    ask->choice = host->setting(host, "default_answer", SEL_NO) == SEL_YES ? SEL_YES : SEL_NO;
     s_sig++;
 }
 
@@ -651,12 +652,12 @@ static void transition(s32 mode)
         ((void (*)(s32))orig_transition)(mode);
         return;
     }
-    if (leaving && (port_ui_open() || s_ui_recent > 0)) {
+    if (leaving && (port_ui_open() || ask->ui_recent > 0)) {
         gMainMenu_bBackRequested = 0;
         return;
     }
 
-    if (s_open || !leaving) {
+    if (ask->open || !leaving) {
         ((void (*)(s32))orig_transition)(mode);
         return;
     }
@@ -674,10 +675,10 @@ static void transition(s32 mode)
 static void update_pads(void)
 {
     ((void (*)(void))orig_pads)();
-    s_pad_taken = s_open;
-    if (s_pad_taken) {
-        s_pad_pressed = gInput_awPadPressed[0];
-        s_pad_repeat = gInput_awPadRepeat[0];
+    ask->pad_taken = ask->open;
+    if (ask->pad_taken) {
+        ask->pad_pressed = gInput_awPadPressed[0];
+        ask->pad_repeat = gInput_awPadRepeat[0];
         gInput_awPadPressed[0] = 0;
         gInput_awPadRepeat[0] = 0;
     }
@@ -687,45 +688,45 @@ static s32 update_frontend(void)
 {
     /* the words as the rest of the frame sees them, put back after */
     const u16 seen_pressed = gInput_awPadPressed[0], seen_repeat = gInput_awPadRepeat[0];
-    const u16 pressed = s_pad_taken ? s_pad_pressed : seen_pressed;
+    const u16 pressed = ask->pad_taken ? ask->pad_pressed : seen_pressed;
     const u16 held = gInput_awPadHeld[0];
     int leave = 0;
     s32 result;
 
     if (port_ui_open()) {
-        s_ui_recent = 3;
-    } else if (s_ui_recent > 0) {
-        s_ui_recent--;
+        ask->ui_recent = 3;
+    } else if (ask->ui_recent > 0) {
+        ask->ui_recent--;
     }
 
     /* One of the port's screens opening over the prompt takes it with them. */
-    if (s_open && (port_screen_open() || !host->setting(host, "confirm_exit", 1))) {
+    if (ask->open && (port_screen_open() || !host->setting(host, "confirm_exit", 1))) {
         prompt_close_because("port screen / setting off");
     }
 
-    if (s_open) {
+    if (ask->open) {
 
         if (Menu_IsOpen()) {
             /* The bar has the pointer and the keys; nothing here is the
              * player answering. The press that closes it is not one either,
              * so the latch is re-armed for when the bar goes away. */
-            s_wait_release = 1;
-        } else if (s_wait_release) {
+            ask->wait_release = 1;
+        } else if (ask->wait_release) {
             /* Neither still down nor arriving again: the press that opened
              * the prompt is spent, and the next one is the player's answer.
              * Nothing is read until then -- not the answer, not the choice --
              * and the pad is still taken below, so the screen underneath sees
              * no buttons while this holds. */
             if ((held & PAD_BUTTON_CANCEL) == 0 && (pressed & PAD_BUTTON_CANCEL) == 0) {
-                s_wait_release = 0;
+                ask->wait_release = 0;
             }
         } else {
-            if ((pressed & PAD_DIRECTION_LEFT) != 0 && s_sel != SEL_YES) {
-                s_sel = SEL_YES;
+            if ((pressed & PAD_DIRECTION_LEFT) != 0 && ask->choice != SEL_YES) {
+                ask->choice = SEL_YES;
                 SD_SEPlay(SE_MOVE, 0xFF, 0);
                 s_sig++;
-            } else if ((pressed & PAD_DIRECTION_RIGHT) != 0 && s_sel != SEL_NO) {
-                s_sel = SEL_NO;
+            } else if ((pressed & PAD_DIRECTION_RIGHT) != 0 && ask->choice != SEL_NO) {
+                ask->choice = SEL_NO;
                 SD_SEPlay(SE_MOVE, 0xFF, 0);
                 s_sig++;
             }
@@ -734,7 +735,7 @@ static s32 update_frontend(void)
                 prompt_close_because("circle");
                 SD_SEPlay(SE_REFUSED, 0xFF, 0);
             } else if ((pressed & PAD_BUTTON_CONFIRM_MASK) != 0) {
-                leave = s_sel == SEL_YES;
+                leave = ask->choice == SEL_YES;
                 prompt_close_because("cross");
                 if (!leave) {
                     SD_SEPlay(SE_REFUSED, 0xFF, 0);
@@ -747,18 +748,18 @@ static s32 update_frontend(void)
         gInput_awPadRepeat[0] = 0;
     }
 
-    s_saw_update = 1;
+    ask->saw_update = 1;
 
     result = ((s32 (*)(void))orig_update)();
 
     gInput_awPadPressed[0] = seen_pressed;
     gInput_awPadHeld[0] = held;
     gInput_awPadRepeat[0] = seen_repeat;
-    s_pad_taken = 0;
+    ask->pad_taken = 0;
 
     /* Queued here, inside the frame the screen just built, rather than from
      * the frame callback -- by then the ordering table has been handed off. */
-    if (s_open) {
+    if (ask->open) {
         draw_prompt();
     }
 
@@ -774,10 +775,10 @@ static s32 update_frontend(void)
 
 static void frame(void)
 {
-    if (s_open && (!s_saw_update || !host->setting(host, "confirm_exit", 1))) {
+    if (ask->open && (!ask->saw_update || !host->setting(host, "confirm_exit", 1))) {
         prompt_close_because("left the mode-select screen");
     }
-    s_saw_update = 0;
+    ask->saw_update = 0;
 }
 
 static void applied(int on)
@@ -787,22 +788,17 @@ static void applied(int on)
     }
 }
 
-static void reset(void)
-{
-    prompt_close_because("reset");
-}
-
-int YamyiConfirm_Init(const MemoriesModHost *from, MemoriesMod *mod)
+int YamyiConfirm_Init(const MemoriesModHost *from, MemoriesMod *mod, YamyiPrompt *kept)
 {
     if (from->api < 4) {
         return 0;
     }
     host = from;
+    ask = kept;
 
     mod->api = MEMORIES_MOD_API;
     mod->frame = frame;
     mod->applied = applied;
-    mod->reset = reset;
 
     if (host->hook(host, (void *)MainMenu_StartFrontendEntryTransition,
                    (void *)transition, &orig_transition) == 0) {
