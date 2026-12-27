@@ -4745,8 +4745,8 @@ pixels in the 7,107 pictures of the 3D Monsters replay on Mesa; none of
 texture pack, a duel with ten 3D monsters takes 13.1 ms a frame and kept 60
 frames a second in each of nine starts. With the picture's program five of
 eight starts gave 58 to 59 (14 to 16 ms) and three 37 to 40 (25 to 27 ms), for
-a reason not known: the battery was no warmer. `MEMORIES_GL_PLAIN=0` draws everything
-with the picture's program, to
+a reason not known: two of these with a warmer battery, one not.
+`MEMORIES_GL_PLAIN=0` draws everything with the picture's program, to
 compare; `MEMORIES_TRACE=frames` says how many triangles were plain.
 
 ### Fast HD pack drawing
