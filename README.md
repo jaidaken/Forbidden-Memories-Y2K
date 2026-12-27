@@ -11,7 +11,7 @@ by hand and AI that matches the original byte for byte, then ported to PC.
 
 ## Features
 
-- Up to 4x internal resolution, widescreen and HD text
+- Up to 4x internal resolution, widescreen and HD text, or the console's own look with one switch (**Video > Original console look**)
 - **3D Monsters**: face-up monsters stand on the field as their battle models
 - Optional **Forbidden Memories HD** pack: redrawn cards, frames and portraits
 - Mods: framework for new cards past the original 722, fusions, textures, music, gameplay tables
