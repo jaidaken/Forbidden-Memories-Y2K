@@ -1,8 +1,9 @@
 /* The OpenGL side of a mod's own scenes (gpu_scene.h, notes/gpu-scenes.md), included by gl_picture.c after gl_models.inc.
  *
  * A scene's vertices, indices and images go up once. Its marker becomes a run of its own among the picture's, so the scene, the
- * cards and the monsters are one render pass. The depth buffer belongs to that pass: made with the first scene, cleared whole as
- * a flush binds the target (a tile GPU then has nothing to load) and given up at its end (nothing to store).
+ * cards and the monsters are one render pass. The depth buffer belongs to that pass: made with the first scene, given up as a
+ * flush binds the target (a tile GPU then has nothing to load), cleared where the scene is drawn, and given up again at its end
+ * (nothing to store).
  *
  * The scene writes it. What the game draws among its 3D after it is only tested against it, and keeps the table's order among
  * itself: a model the GPU draws by its corners' depths, the shadows by the ground's, and everything else by its entry's, which
@@ -42,7 +43,8 @@ static GLint scene_sky_rows, scene_sky_view, scene_sky_colors, scene_sky_fade;
 static struct {
     GLuint fbo, depth;
     int w, h, made; /* framebuffers_made then: a name may be another framebuffer's by now */
-    int live;       /* it has the depths of a scene of this list */
+    int live;       /* it has the depths of a scene of this list... */
+    int clip[4];    /* ...and was cleared for them here, in words */
 } scene_depths[WIDE_TARGETS + 1]; /* the picture's, then each widescreen target's */
 static SceneMark scene_marks[SCENE_MARKS];
 static int scene_mark_count;
@@ -441,27 +443,39 @@ static void scene_batch(int reading)
 
 /* --- a flush ------------------------------------------------------------------------------------------------------------------ */
 
-/* The target of the flush's next runs is bound: its depth is cleared as the pass begins, if a scene is among them. */
-static void scene_bound(size_t from)
+static const GLenum scene_depth_only[1] = {GL_DEPTH_ATTACHMENT};
+
+/* The target of the flush's next runs is bound: its depth is made ready as the pass begins, if a scene is among them. Only
+ * where scenes are drawn: the target is all of VRAM, most of which a frame does not touch, and a clear of it whole has a tile
+ * GPU go through all of it, the picture's pixels, too (on a Galaxy A22 with 60,000 triangles 26.9 ms a frame against 20.8). */
+static void scene_bound(size_t from, int origin_x, int origin_y)
 {
     const int target = runs[from].wide;
+    int *clip = scene_depths[target + 1].clip, wanted[4] = {SOFT_GPU_WIDTH, SOFT_GPU_HEIGHT, -1, -1}, k;
     size_t i;
-    if (!scene_mark_count || scene_depths[target + 1].live) return;
-    for (i = from; i < run_count && runs[i].wide == target && !runs[i].scene; i++) continue;
-    if (i == run_count || runs[i].wide != target) return;
-    glDisable(GL_SCISSOR_TEST);
+    if (!scene_mark_count) return;
+    for (i = from; i < run_count && runs[i].wide == target; i++) {
+        if (!runs[i].scene) continue;
+        for (k = 0; k < 2; k++) {
+            wanted[k] = runs[i].clip[k] < wanted[k] ? runs[i].clip[k] : wanted[k];
+            wanted[k + 2] = runs[i].clip[k + 2] > wanted[k + 2] ? runs[i].clip[k + 2] : wanted[k + 2];
+        }
+    }
+    if (wanted[2] < 0) return; /* no scene here */
+    if (scene_depths[target + 1].live && wanted[0] >= clip[0] && wanted[1] >= clip[1] && wanted[2] <= clip[2] && wanted[3] <= clip[3]) return;
+    memcpy(clip, wanted, sizeof(wanted));
+    if (scene_invalidate) scene_invalidate(GL_FRAMEBUFFER, 1, scene_depth_only);
+    scissor_words(clip[0], clip[1], clip[2], clip[3], origin_x, origin_y);
     glClear(GL_DEPTH_BUFFER_BIT);
-    glEnable(GL_SCISSOR_TEST);
     scene_depths[target + 1].live = 1;
 }
 
 /* That target's part of the flush is over. In the middle of a list the depths are still wanted. */
 static void scene_unbound(int target)
 {
-    static const GLenum depth_only[1] = {GL_DEPTH_ATTACHMENT};
     if (!scene_depths[target + 1].live || scene_in_batch) return;
     scene_depths[target + 1].live = 0;
-    if (scene_invalidate) scene_invalidate(GL_FRAMEBUFFER, 1, depth_only);
+    if (scene_invalidate) scene_invalidate(GL_FRAMEBUFFER, 1, scene_depth_only);
 }
 
 static void scene_range(float from, float to)

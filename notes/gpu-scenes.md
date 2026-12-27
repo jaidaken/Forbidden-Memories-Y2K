@@ -40,8 +40,11 @@ is gone: for a frame the game's field is there.
 ## Depth
 
 On the picture's own framebuffer, so that everything stays one render pass: made
-with the first scene and freed with the last, cleared whole as a flush binds the
-target, invalidated at its end. A flush in the middle of a list keeps it. A
+with the first scene and freed with the last, invalidated as a flush binds the
+target, cleared where the scenes are drawn, and invalidated again at the end, so
+that a tile GPU neither loads nor stores it. Not cleared whole: the target is all
+of VRAM at the scale, and a clear has the GPU go through every tile of it. A
+flush in the middle of a list keeps it. A
 widescreen target has its own. The depth is 24 bits from 32 to 65,536 units.
 
 The scene writes it; the game's 3D is tested and does not write, and keeps the
@@ -95,6 +98,24 @@ context or scale, three times at the most; the log says why, and so does
 `yfm.model.shown()`. A lost context (a phone's app in the background) forgets
 the GPU's side, and the next replay puts it there again from the scene in
 memory.
+
+## What it costs
+
+On a Galaxy A22 (Mali-G52), ten monsters on the field, game and present:
+
+| | without a scene | with 16,310 triangles |
+|---|---|---|
+| 4x | 13.1 ms, 60 frames a second | 13.4 ms, 60 |
+| 4x with HD packs | 19.2 ms, 49 | 18.4 ms, 51 (the game's field has a pack's images, the scene has not) |
+| 4x and 2x anti-aliasing | 45.8 ms, 21 | 66.5 ms, 15 |
+
+Anti-aliasing at 4x is too much for such a phone with or without a scene: its
+picture is a multisampled renderbuffer of all of VRAM that a blit resolves, so
+every sample goes out to memory and back. These numbers are with the depth
+cleared whole, as it was then; with it cleared where the scene is, they were not
+measured yet. What would take the samples out of memory altogether is
+`GL_EXT_multisampled_render_to_texture`, which that phone has: for the picture and
+the depth together, as one cannot have it without the other.
 
 ## Looking at it
 

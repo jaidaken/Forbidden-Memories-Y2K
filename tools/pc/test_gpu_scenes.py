@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 
+from test_gpu_models import mod_target
 from yfm_control import Game
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -40,6 +41,10 @@ function frame()
     local say = yfm.files.read("say")
     if not say or say == "" or not yfm.model.field() then return end
     local name, rest = say:match("^(%S+)%s*(.*)$")
+    if name == "free" then -- all but one more to be drawn
+        for other, scene in pairs(scenes) do yfm.model.free(scene) scenes[other] = nil end
+        name, rest = rest:match("^(%S+)%s*(.*)$")
+    end
     scenes[name] = scenes[name] or assert(yfm.model.load(name))
     local where = {}
     for key, value in rest:gmatch("(%w+)=(%S+)") do
@@ -63,14 +68,14 @@ CASES = {
 }
 
 
-def make_code_mod(walls):
+def make_code_mod(walls, executable):
     """The same wall by a mod in C."""
     folder = walls.parent / "own-scene"
     folder.mkdir()
     shutil.copy(ROOT / "tests/pc/mod_fixtures/own_scene.c", folder)
     shutil.copy(walls / "wall.glb", folder)
     (folder / "mod.json").write_text(json.dumps({"id": "own-scene", "name": "Own scene", "library": "own-scene", "enabled": True}))
-    subprocess.run([sys.executable, str(ROOT / "tools/pc/build_mod.py"), str(folder), "--target", "i386"], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([sys.executable, str(ROOT / "tools/pc/build_mod.py"), str(folder), "--target", mod_target(executable)], check=True, stdout=subprocess.DEVNULL)
 
 
 def make_mod(out):
@@ -110,7 +115,7 @@ class Run:
         shutil.rmtree(self.out, ignore_errors=True)
         self.folder = make_mod(self.out)
         if code:
-            make_code_mod(self.folder)
+            make_code_mod(self.folder, arguments.executable)
         env = {"SDL_VIDEODRIVER": "offscreen", "SDL_AUDIODRIVER": "dummy", "MEMORIES_TRACE": "frames,mods", "MEMORIES_DUMP_PICTURE": "1", **(extra or {})}
         if arguments.gles:
             env["MEMORIES_GLES"] = "1"
@@ -158,7 +163,7 @@ def main():
     parser.add_argument("--scale", type=int, default=2)
     parser.add_argument("--gles", action="store_true")
     parser.add_argument("--set", nargs="*", default=[], metavar="KEY=VALUE", help="settings for all, as msaa=4")
-    parser.add_argument("--code", action="store_true", help="a mod in C, too (a 32-bit game and its compiler)")
+    parser.add_argument("--code", action="store_true", help="a mod in C, too (it takes build_mod.py's compiler)")
     arguments = parser.parse_args()
     problems = []
 
@@ -196,6 +201,19 @@ def main():
     _, other, _ = cases(arguments, "memory-off", {"gpu_models": 0}, monsters=False)
     apart = [0x80010000 + i for i, (a, b) in enumerate(zip(one, other)) if a != b]
     expect(not apart, f"the game's memory knows: {len(apart)} bytes differ, {[hex(a) for a in apart[:40]]}")
+
+    # One scene for another as the game runs, let go and loaded again, up to one whose vertices 16 bits cannot number.
+    with Run(arguments, "changed", {}) as run:
+        fine = Mesh()
+        fine.grid(299, 299, lambda u, v: (12 * u - 6, 12 * v - 6, 0, u, v))
+        fine.triangles = [(a, c, b) for a, b, c in fine.triangles]
+        write(run.folder / "fine.glb", [("fine", 0, fine, (0, 0, 0))], [{"pbrMetallicRoughness": {"baseColorFactor": [1, 0, 1, 1]},
+                                                                        "extensions": {"KHR_materials_unlit": {}}}], [])
+        for number, name in enumerate(("wall", "fine", "wall", "fine", "floor", "wall")):
+            run.say(f"free {name}.glb z=-190", 4)
+            part = share(run.game.shot(f"{number}-{name}.ppm"))
+            expect(name == "floor" or part >= 0.99, f"scene {number}, {name}.glb in the last one's place: {part:.1%} of the middle is the wall")
+        expect("script error" not in run.log(), "the script ended as it changed scenes")
 
     # A state, in the same game and in another.
     with Run(arguments, "state", {}) as run:
