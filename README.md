@@ -1,3 +1,48 @@
+# Forbidden Memories Y2K
+
+Remember dropping Blue-Eyes White Dragon on an empty field on turn one? In **Forbidden Memories Y2K**, the goal is to make you earn that Normal Summon with two Tributes. Kaiba will have to pay them too.
+
+This fan fork of [Forbidden Memories Recompiled](https://github.com/krystalgamer/Yu-Gi-Oh-Forbidden-Memories-Recompiled) aims to keep the original campaign, opponents, and card collecting while bringing duels closer to the **early-2000s Yu-Gi-Oh! TCG**. Think **2002–2004**, before Synchros. We haven’t picked a single tournament date or Forbidden & Limited List. A separate modern rules mode may come later.
+
+> **Development status** — These tables describe the goal. The first milestone is Normal Summoning and Setting for both players. The upstream downloads below still use the original rules.
+
+## From Forbidden Memories to Forbidden Memories Y2K
+
+| Rule | Original game | Our early-2000s goal |
+|---|---|---|
+| Drawing | Refill your hand to five each turn | Start with five, then draw one each Draw Phase, including the first turn. Discard down to six in the End Phase. |
+| Playing cards | One play from the hand, possibly combining several cards | One Normal Summon or monster Set per turn. Play Spells, Set Traps, and Special Summon separately when legal. |
+| Tributes | A monster’s Level doesn’t impose a Tribute cost | Normally, Levels 1–4 need none, 5–6 need one, and 7+ need two. The same costs apply to a face-down Set. |
+| Position | A monster can attack face-down and reveal itself | Normal Summon in face-up Attack Position or Set in face-down Defense Position. A Set monster must be flipped face-up before it can attack. |
+| Turn structure | Play from hand, then act on the field | Draw, Standby, Main Phase 1, optional Battle Phase, Main Phase 2 after battle, then End. No Battle Phase on the first turn. |
+| Fusion | Stack compatible cards to discover a combination | Use the required materials and a legal effect such as Polymerization to Fusion Summon from the Fusion Deck. |
+| Combat | Guardian Star matchups can add 500 ATK and DEF | Remove Guardian Star bonuses. Apply card effects and battle rules to determine the result. |
+| Effects and responses | Most monsters rely on stats. Traps trigger automatically. | Implement period card text, activation timing, player responses, and Chains that resolve in reverse order. |
+
+## Early-2000s rules versus modern rules
+
+| Rule | Forbidden Memories Y2K target | Modern TCG |
+|---|---|---|
+| First turn | The starting player draws a sixth card | The starting player skips the first draw |
+| Field Spells | Only one can be active across both sides | Each player can have a Field Spell active |
+| Deck construction | At least 40 cards in the Main Deck. No 15-card Fusion Deck cap. | 40–60 cards in the Main Deck and up to 15 in the Extra Deck |
+| Summoning | Ritual and Fusion alongside Normal, Flip, and other Special Summons | Also includes Synchro, Xyz, Pendulum, and Link Summons |
+| Field layout | Five Monster Zones per side, with no Extra Monster Zones | Adds Extra Monster Zones and uses the outer Spell & Trap Zones as Pendulum Zones |
+
+Tribute costs for an ordinary Normal Summon are the same in both eras. What changed is how many other ways a deck can put monsters on the field.
+
+## Development order
+
+1. Enforce Tribute costs, let the player choose and cancel Tributes, and give the CPU a legal way to pass.
+2. Expand the hand beyond five cards, implement turn phases, and separate monster summons from Spell and Trap plays.
+3. Replace combination fusions and Guardian Stars, implement the Graveyard, effects, and Chains, then test campaign decks and rewards against the new rules.
+
+The [official TCG rulebook](https://www.yugioh-card.com/en/rulebook/) is a reference for modern play. Historical rulings and card text will need checking against the chosen period.
+
+---
+
+## About the upstream project
+
 # Yu-Gi-Oh! Forbidden Memories Recompiled
 
 **Yu-Gi-Oh! Forbidden Memories** (PS1, USA) rebuilt from its decompiled source as a
