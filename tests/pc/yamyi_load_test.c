@@ -22,6 +22,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 static int failures;
 #define EXPECT(condition)                                                     \
@@ -139,12 +141,13 @@ static int host_disc_read(const MemoriesModHost *host, int lba, int sectors, voi
     for (i = 0; i < 7 * 16; i++) words[i] = (u16)(i % 16 * 2 * 0x421);
     return sectors;
 }
+static const char *ini = "[Colors]\nmagenta = 7 (255,0,255)\n[cards]\n1 = magenta\n";
 static FILE *host_open_data(const MemoriesModHost *host, const char *path, const char *mode)
 {
     FILE *file = tmpfile();
     (void)host; (void)path;
     if (file && *mode == 'r') {
-        fputs("[Colors]\nmagenta = 7 (255,0,255)\n[cards]\n1 = magenta\n", file);
+        fputs(ini, file);
         rewind(file);
     }
     return file;
@@ -188,9 +191,13 @@ static int empty(const u16 *ramp)
     return 1;
 }
 
+static const u8 NAME = 0x20, DESCRIPTION = 0x40;
+/* In the buffer (yamyi_mods.h): the first box's colour of ours, the ramps that are ours, and the question's count of frames. */
+enum { OVERRIDE_AT = 5, PAINTED_AT = 16 * 8, RECENT_AT = PAINTED_AT + 4 + 5 * 4 };
+static unsigned char *kept_names(void) { return buffer; }
+
 static void names(void)
 {
-    static const u8 NAME = 0x20, DESCRIPTION = 0x40;
     u16 drawn[16], other[16];
 
     box->color_index = 2;
@@ -235,21 +242,44 @@ static void names(void)
     EXPECT(!memcmp(RAMP(7), drawn, sizeof(drawn)));
 
     /* One made under another file, which had built the sixth ramp, too: that one is the disc's again. */
-    memcpy(other, RAMP(6), sizeof(other));
     save();
     memset(state_ramps[5], 0x11, sizeof(state_ramps[5]));
-    memcpy(&state_buffer[16 * 8], &(u32){1u << 7 | 1u << 5}, 4);
+    memcpy(&state_buffer[PAINTED_AT], &(u32){1u << 7 | 1u << 5}, 4);
     load();
     EXPECT(RAMP(5)[15] == 30 * 0x421 && RAMP(5)[0] == 0 && !memcmp(RAMP(7), drawn, sizeof(drawn)));
+    /* But not while a name is in it. */
+    memset(other, 0x11, sizeof(other));
+    state_buffer[OVERRIDE_AT] = state_box.color_index = 5;
+    load();
+    mod.frame();
+    EXPECT(!memcmp(RAMP(5), other, sizeof(other)) && box->color_index == 5);
     text_command(DESCRIPTION);
+    mod.frame();
+    EXPECT(RAMP(5)[15] == 30 * 0x421 && box->color_index == 2);
+    /* And the slot of both files is in the colour that ours has. */
+    memset(state_ramps[7], 0x11, sizeof(state_ramps[7]));
+    load();
+    EXPECT(!memcmp(RAMP(7), drawn, sizeof(drawn)));
+    text_command(DESCRIPTION);
+
+    /* A box that is not in the console's RAM is nobody's. */
+    colored = 0;
+    memcpy(state_buffer, &(u32){0x200000u}, 4);
+    load();
+    memcpy(state_buffer, &(u32){0xF0000000u}, 4);
+    load();
+    colored = 1;
+    memset(kept_names(), 0, 16 * 8);
 }
 
 /* One frame of the menu wheel, as the game goes through it: the question is up when something was drawn over the wheel. */
 static int wheel(u16 pressed)
 {
+    const int up = buffer[PAINTED_AT + 4] != 0;
     buttons = pressed;
     sorted = framed = 0;
     CALL(Input_UpdatePads)();
+    if (up) EXPECT(!gInput_awPadPressed[0] && !gInput_awPadRepeat[0]); /* its own before anything else reads them */
     CALL(MainMenu_UpdateFrontendMenu)();
     mod.frame();
     return sorted;
@@ -286,6 +316,17 @@ static void question(void)
     EXPECT(left == 1 && gMainMenu_bBackRequested && !wheel_saw && !wheel(0));
     gMainMenu_bBackRequested = 0;
 
+    /* A file's count of frames in which Circle is a menu's own closing is no longer than ours: it asks again. */
+    save();
+    memcpy(&state_buffer[RECENT_AT], &(s32){0x7FFFFFFF}, 4);
+    load();
+    wheel(0), wheel(0), wheel(0);
+    circle();
+    EXPECT(wheel(0));
+    wheel(0);
+    wheel(PAD_BUTTON_CANCEL);
+    EXPECT(!wheel(0));
+
     /* A state without it closes it. */
     save();
     circle();
@@ -303,6 +344,71 @@ static void question(void)
     confirming = 1;
 }
 
+/* What a process leaves another: a state. */
+typedef struct {
+    unsigned char buffer[sizeof(state_buffer)];
+    u16 ramps[8][16];
+    DuelEffectChannel box;
+} StateFile;
+static StateFile *file;
+static void in_a_process(void (*run)(void))
+{
+    int status = 1;
+    pid_t child = fork();
+    if (!child) {
+        run();
+        _exit(failures != 0);
+    }
+    EXPECT(child > 0 && waitpid(child, &status, 0) == child && status == 0);
+}
+static void write_file(void)
+{
+    save();
+    memcpy(file->buffer, state_buffer, sizeof(state_buffer));
+    memcpy(file->ramps, state_ramps, sizeof(state_ramps));
+    file->box = state_box;
+}
+static void load_file(void)
+{
+    memcpy(state_buffer, file->buffer, sizeof(state_buffer));
+    memcpy(state_ramps, file->ramps, sizeof(state_ramps));
+    state_box = file->box;
+    load();
+}
+static void makes_both(void)
+{
+    box->color_index = 2;
+    text_command(NAME);
+    circle();
+    wheel(0);
+    write_file();
+}
+/* One that never opened the question has its art in the state's video memory. */
+static void goes_on(void)
+{
+    load_file();
+    EXPECT(box->color_index == 7 && RAMP(7)[15] == 0x781E);
+    EXPECT(wheel(0) && framed);
+}
+/* One whose file has nothing for the name's colour, which is empty on the disc: the name is there still, also once its box is
+ * on the description, until the colours are off. */
+static void has_another_file(void)
+{
+    int i;
+    ini = "[Colors]\ngreen = 3 (0,255,0)\n[cards]\n1 = green\n";
+    load_file();
+    for (i = 0; i < 3; i++) {
+        mod.frame();
+        EXPECT(box->color_index == (i < 2 ? 7 : 2) && RAMP(7)[15] == 0x781E);
+        if (i == 1) text_command(DESCRIPTION);
+    }
+    text_command(NAME);
+    EXPECT(box->color_index == 3 && RAMP(3)[15] == 30 << 5);
+    colored = 0;
+    mod.frame();
+    EXPECT(empty(RAMP(7)) && RAMP(3)[15] == 30 * 0x421);
+}
+
 int main(void)
 {
     static const MemoriesModHost host = {
@@ -316,6 +422,11 @@ int main(void)
     }
     for (int slot = 0; slot < 8; slot++) for (int i = 0; i < 16; i++) RAMP(slot)[i] = slot < 7 ? (u16)(i * 2 * 0x421) : 0;
     EXPECT(MemoriesModInit(&host, &mod) && buffer);
+    file = mmap(NULL, sizeof(*file), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (file == MAP_FAILED) return 1;
+    in_a_process(makes_both);
+    in_a_process(goes_on);
+    in_a_process(has_another_file);
     names();
     question();
     if (failures) return 1;

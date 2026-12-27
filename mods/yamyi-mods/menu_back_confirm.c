@@ -293,6 +293,7 @@ static unsigned s_sig;
  * up. Held two frames past the close (the count runs down before the leave
  * reads it, and a late frame can replay the press once more), it still
  * does. */
+#define UI_RECENT 3
 
 /* ---- drawing ------------------------------------------------------------ */
 
@@ -694,7 +695,7 @@ static s32 update_frontend(void)
     s32 result;
 
     if (port_ui_open()) {
-        ask->ui_recent = 3;
+        ask->ui_recent = UI_RECENT;
     } else if (ask->ui_recent > 0) {
         ask->ui_recent--;
     }
@@ -788,6 +789,18 @@ static void applied(int on)
     }
 }
 
+/* The question goes on by what the state kept, as far as that can be: the
+ * numbers are a file's, and only these two are counted or compared. */
+static void reset(void)
+{
+    if (ask->ui_recent < 0 || ask->ui_recent > UI_RECENT) {
+        ask->ui_recent = 0;
+    }
+    if (ask->choice != SEL_YES) {
+        ask->choice = SEL_NO;
+    }
+}
+
 int YamyiConfirm_Init(const MemoriesModHost *from, MemoriesMod *mod, YamyiPrompt *kept)
 {
     if (from->api < 4) {
@@ -799,6 +812,7 @@ int YamyiConfirm_Init(const MemoriesModHost *from, MemoriesMod *mod, YamyiPrompt
     mod->api = MEMORIES_MOD_API;
     mod->frame = frame;
     mod->applied = applied;
+    mod->reset = reset;
 
     if (host->hook(host, (void *)MainMenu_StartFrontendEntryTransition,
                    (void *)transition, &orig_transition) == 0) {

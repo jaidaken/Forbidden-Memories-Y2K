@@ -923,27 +923,25 @@ static void ensure_config(void)
 }
 
 static void drop_panel_reset(void);
-static void restore_ramp(int slot);
+static void give_back(void);
 static void colors_removed(void);
 
 /* A save state brought its video memory, with the ramps it was drawn with
  * (kept->painted) and the names on the screen in them, so they stay. They are
- * put there again as the file has them now: another one than the state's may
- * colour other slots, and those are the game's again. */
+ * put there again as the file has them now; one that it no longer builds is
+ * the state's until no name is in it (give_back). */
 static void on_state_loaded(void)
 {
     drop_panel_reset();
+    ensure_config();
     if (!legacy_colors_enabled()) {
         colors_removed();
         return;
     }
-    ensure_config();
     ramps_done = kept->painted != 0;
     if (kept->painted && config_done) {
-        int slot;
-        for (slot = 0; slot < COLOR_COUNT; slot++)
-            if (!custom_set[slot]) restore_ramp(slot);
         upload_ramps();
+        give_back();
     }
 }
 
@@ -1438,6 +1436,26 @@ static void restore_ramp(int slot)
     DrawSync(0);
     kept->painted &= ~(1u << slot);
 }
+
+/* The ramps of a state that this file does not build are the game's again,
+ * once no box has a name in them. One that is empty on the disc stays: the
+ * game writes nothing in it, and a name still on the screen, whose box is on
+ * its description by now, would be gone. */
+static void give_back(void)
+{
+    int slot, i;
+    if (!kept->painted || !config_done) return;
+    for (slot = 0; slot < COLOR_COUNT; slot++) {
+        if (custom_set[slot] || !(kept->painted >> slot & 1)) continue;
+        if (!have_original_ramps && !read_original_ramps()) return;
+        for (i = 0; i < TRACKED_BOXES; i++)
+            if (kept->names[i].active && kept->names[i].override_color == slot) break;
+        if (i < TRACKED_BOXES) continue;
+        for (i = 0; i < RAMP_ENTRIES / 2; i++)
+            if (original_ramps[slot * RAMP_ENTRIES / 2 + i]) break;
+        if (i < RAMP_ENTRIES / 2) restore_ramp(slot);
+    }
+}
 static void colors_removed(void)
 {
     int slot;
@@ -1448,6 +1466,7 @@ static void colors_removed(void)
 static void colors_frame(void)
 {
     if (!legacy_colors_enabled()) colors_removed();
+    else give_back();
 }
 static void colors_applied(int on)
 {
